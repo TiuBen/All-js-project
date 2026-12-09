@@ -2,5 +2,11 @@
     "name": "v6-e-train",
     "version": "1.0.0",
     "description": "模拟机培训/考核微服务（Express + SQLite3）",
-    "main": "app.js"
+    "main": "app.js",
+    "dependencies": {
+        "@node-rs/argon2": "^2.2.2",
+        "connect-pg-simple": "^10.0.0",
+        "express-rate-limit": "^8.7.5",
+        "express-session": "^1.19.0"
+    }
 }

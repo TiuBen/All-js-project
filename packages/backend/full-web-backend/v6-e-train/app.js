@@ -8,15 +8,23 @@ const bodyParser = require("body-parser");
 const { initDb } = require("./config/dbInit");
 initDb();
 
+const { sessionMiddleware } = require("./config/session");
 const routes = require("./routes/router");
 
 const app = express();
 
+// 仅当请求经过可信 Nginx 代理时使用（保证 x-forwarded-for 取到真实 IP）
+app.set("trust proxy", 1);
+
 // 中间件
-app.use(cors());
-app.options("*", cors());
+// 前后端跨域部署时需携带 Cookie（withCredentials），origin 按请求回显、开启凭证
+app.use(cors({ origin: true, credentials: true }));
+app.options("*", cors({ origin: true, credentials: true }));
 app.use(bodyParser.json({ limit: "5mb" }));
 app.use(bodyParser.urlencoded({ extended: true }));
+
+// 登录 Session（必须在认证路由之前加载；Cookie 名 e_train.sid，存 PG user_sessions 表）
+app.use(sessionMiddleware);
 
 // 业务路由统一挂在 /api 下
 app.use("/api", routes);

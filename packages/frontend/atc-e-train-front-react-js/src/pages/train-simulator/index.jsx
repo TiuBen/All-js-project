@@ -1,5 +1,5 @@
 // src/pages/train-simulator/index.jsx - 模拟机培训布局：仅页签容器
-// 页签由嵌套路由驱动：/simulator/database(模拟机题库) /simulator/arrange(模拟机培训安排)
+// 页签由嵌套路由驱动：/simulator/database(模拟机题库) /simulator/plan(模拟机培训计划)
 // /simulator/mentoring(带培记录) /simulator/training(受训记录)
 // 每个页签页面内部自带左侧 TreeViewer（见各子页面），布局不共用树
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
@@ -8,7 +8,7 @@ import Tabs from "../../components/Tabs";
 
 const TABS = [
     { key: "database", label: "题库", icon: Database },
-    { key: "arrange", label: "培训安排", icon: CalendarDays },
+    { key: "plan", label: "培训计划", icon: CalendarDays },
     { key: "mentoring", label: "带培", icon: UserCheck },
     { key: "training", label: "受训", icon: GraduationCap },
 ];

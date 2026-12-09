@@ -1,18 +1,33 @@
 // ============================================================
-// e-train 培训系统 Prisma Schema（PostgreSQL）
-// 数据库名称：e_train
+// e-train 培训系统
+// PostgreSQL + Prisma
 //
-// 连接串示例（.env 中配置 DATABASE_URL）：
-// DATABASE_URL="postgresql://用户名:密码@localhost:5432/e_train?schema=public"
+// 依据 prisma/howto.md 最终设计（不考虑历史数据平移）：
+// 核心原则：
+// 1. User 统一管理教员和学员（isInstructor 是教员资格标记，不是互斥角色）
+// 2. 目录与实际业务内容分离（目录树只负责分类，练习/题目单独存储）
+// 3. 培训计划与实际执行分离（换教员/考题只改执行记录，不回写计划）
+// 4. 理论试卷与原始题库分离（TheoryExerciseQuestion 关联表替代 UUID 数组）
+// 5. 历史理论考试保存题目快照（questionSnapshot）
+// 6. 历史模拟机培训保存练习快照（exerciseSnapshot）
+// 7. creater 统一更正拼写为 createdBy
 //
-// 表清单（按业务命名，@@map 对齐）：
-//   user                 用户（教员/学员共用，角色由业务层区分）
-//   simulator-exercise   模拟机练习题题库
-//   theory-exercise      理论考试（试卷），source 引用 theory-db 的 uuid 数组
-//   theory-db            理论题库（单选/多选/填空/问答）
-//   theory-category      理论题库目录树（执照题库/地方题库 → 部分 → 大类，自引用层级）
-//   simulator-exam       模拟机考试（学员/教员/分数）
-//   theory-exam          理论考试（学员/教员/分数）
+// 业务表清单（15 张，connect-pg-simple 的 user_sessions 由其自管，不进 Prisma）：
+//   user                        用户（教员/学员/管理员共用）
+//   event-log                   系统事件日志
+//   theory-category             理论题库目录树
+//   theory-db                   理论题库（单选/多选/填空/问答/判断）
+//   theory-exercise             理论试卷
+//   theory-exercise-question    试卷-题目关联（替代原 source UUID 数组）
+//   theory-exam                 理论考试实际记录（含试卷快照）
+//   theory-exam-answer          考试每题作答 + 题目快照
+//   simulator-category          模拟机目录树（只负责目录）
+//   simulator-exercise          模拟机完整练习（一条 JSON = 一整套练习，原 simulator-db 改名）
+//   simulator-plan              培训计划主表
+//   simulator-assignment        培训安排（无整体 status，取消用 cancelled_at 表达）
+//   simulator-assignment-trainee 安排学员关联
+//   simulator-record            实际培训执行记录（按学员逐人一条，含练习快照）
+//   simulator-evaluation        培训评价（学员自评 + 教员评价合并一张，record_id 一对一）
 // ============================================================
 
 generator client {
@@ -24,6 +39,10 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// ============================================================
+// ENUM
+// ============================================================
+
 /// 理论题题型：单选 / 多选 / 填空 / 问答 / 判断
 enum QuestionType {
   SINGLE_CHOICE // 单选
@@ -33,71 +52,106 @@ enum QuestionType {
   TRUE_FALSE // 判断（原题库 T/F 题，答案存 T / F）
 }
 
-/// 用户表：教员与学员共用一张表，靠业务关系区分角色
-model User {
-  id           String  @id @default(uuid()) @db.Uuid // 主键 uuid
-  name         String // 姓名
-  gender       String? // 性别：男 / 女
-  phone        String? @unique // 电话
-  email        String? @unique // 邮箱
-  profile      Json? // 个人扩展信息（头像、简介等，JSON 自由结构）
-  isInstructor Boolean @default(false) @map("is_instructor") // 是否具备教员资格（来自 v4-tower-duty user-face.db 席位 roleType=教员）
-
-  // ---- 关联关系 ----
-  createdSimulatorExercises SimulatorExercise[] @relation("SimulatorExerciseCreater") // 我创建的模拟机练习题
-  createdTheoryExercises    TheoryExercise[]    @relation("TheoryExerciseCreater") // 我创建的理论考试
-  simulatorExamsAsTrainee   SimulatorExam[]     @relation("SimulatorExamTrainee") // 我作为学员参加的模拟机考试
-  simulatorExamsAsTeacher   SimulatorExam[]     @relation("SimulatorExamTeacher") // 我作为教员监考/评分的模拟机考试
-  theoryExamsAsTrainee      TheoryExam[]        @relation("TheoryExamTrainee") // 我作为学员参加的理论考试
-  theoryExamsAsTeacher      TheoryExam[]        @relation("TheoryExamTeacher") // 我作为教员监考/评分的理论考试
-
-  createdAt DateTime @default(now()) @map("created_at") // 创建时间
-  updatedAt DateTime @updatedAt @map("updated_at") // 更新时间
-
-  @@map("user")
+/// 题库目录类型：执照题库（系统固定只读）/ 地方题库（可编辑）
+enum CategoryTreeType {
+  LICENSE
+  LOCAL
 }
 
-/// 模拟机练习题题库：content 为 JSON，结构由业务层定义（练习步骤、科目、评分点等）
-model SimulatorExercise {
-  id      String @id @default(uuid()) @db.Uuid // 主键 uuid
-  content Json // 练习题内容（JSON 自由结构）
+/// 模拟机目录类型：YEAR = 年份/月份固定骨架（只读），CUSTOM = 用户自建节点
+enum SimulatorTreeType {
+  YEAR
+  CUSTOM
+}
 
-  // ---- 创建人 ----
-  createrId String @map("creater_id") @db.Uuid // 创建人（user 表 uuid）
-  creater   User   @relation("SimulatorExerciseCreater", fields: [createrId], references: [id])
+/// 培训计划状态
+enum SimulatorPlanStatus {
+  DRAFT
+  ACTIVE
+  CLOSED
+}
+
+/// 实际培训执行状态（安排层不设整体状态，完成情况按学员记录统计）
+enum SimulatorRecordStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+/// 理论考试状态
+enum TheoryExamStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  VOIDED // 作废
+}
+
+// ============================================================
+// 1. 用户：教员与学员共用一张表
+// ============================================================
+
+model User {
+  id     String  @id @default(uuid()) @db.Uuid
+  name   String // 姓名
+  gender String? // 性别：男 / 女
+  phone  String? @unique // 电话
+  email  String? @unique // 邮箱
+  profile Json? // 个人扩展信息（头像、简介等，JSON 自由结构）
+
+  // 是否具备教员资格（不是互斥角色：教员也可以被安排参训）
+  isInstructor Boolean @default(false) @map("is_instructor")
+
+  // 登录认证（账号密码 + Argon2id + PG Session）
+  username     String? @unique // 登录账号（用户名；与员工编号二选一即可登录）
+  employeeNo   String? @unique @map("employee_no") // 员工编号
+  passwordHash String? @map("password_hash") // Argon2id 密码哈希（空 = 未设置密码，不可登录）
+  isActive     Boolean @default(true) @map("is_active") // 停用后禁止登录
+
+  // ---- 理论考试 ----
+  createdTheoryExercises  TheoryExercise[] @relation("TheoryExerciseCreator")
+  theoryExamsAsTrainee    TheoryExam[]     @relation("TheoryExamTrainee")
+  theoryExamsAsInstructor TheoryExam[]     @relation("TheoryExamInstructor")
+
+  // ---- 模拟机练习库 ----
+  simulatorExercisesCreated SimulatorExercise[] @relation("SimulatorExerciseCreator")
+
+  // ---- 模拟机培训计划 ----
+  simulatorPlansCreated                SimulatorPlan[]              @relation("SimulatorPlanCreator")
+  simulatorAssignmentsAsInstructor     SimulatorAssignment[]        @relation("SimulatorAssignmentInstructor")
+  simulatorAssignmentTraineesAsTrainee SimulatorAssignmentTrainee[] @relation("SimulatorAssignmentTraineeUser")
+
+  // ---- 实际培训 ----
+  simulatorRecordsAsInstructor SimulatorRecord[] @relation("SimulatorRecordInstructor")
+  simulatorRecordsAsTrainee    SimulatorRecord[] @relation("SimulatorRecordTrainee")
+
+  // ---- 系统日志 ----
+  eventLogs EventLog[] @relation("EventLogActor")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  @@map("simulator-exercise")
+  @@map("user")
 }
 
-/// 题库目录类型
-enum CategoryTreeType {
-  LICENSE // 执照题库
-  LOCAL // 地方题库
-}
-
-/// 理论题库目录树：自引用邻接表，顶层（parent_id 为空）= 执照题库 / 地方题库
-/// 执照题库第二层 = 三大部分（第一部分 基础知识 / 第二部分 专业基础知识 / 第三部分 英语知识）
-/// 第三层 = 大类（题目 txt 文件名，如 机场管制、人为因素…），题目（theory-db）挂在第三层
+// ============================================================
+// 2. 理论题库目录树（执照题库 / 地方题库 → 部分 → 大类）
+// ============================================================
 
 model TheoryCategory {
   id   String @id @default(uuid()) @db.Uuid
   name String
 
-  // 父节点
-  parentId String?          @map("parent_id") @db.Uuid
-  parent   TheoryCategory?  @relation("TheoryCategoryTree", fields: [parentId], references: [id])
+  parentId String? @map("parent_id") @db.Uuid
+
+  parent TheoryCategory? @relation("TheoryCategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
+
   children TheoryCategory[] @relation("TheoryCategoryTree")
 
-  // 所属题库类型：执照题库 / 地方题库
-  treeType CategoryTreeType @default(LOCAL) @map("tree_type")
-
-  // 同级排序
+  treeType  CategoryTreeType @default(LOCAL) @map("tree_type")
   sortOrder Int @default(0) @map("sort_order")
 
-  // 该目录下的理论题目（关系名与 TheoryDb.category 两侧对齐）
+  // 该目录下的理论题目
   theoryItems TheoryDb[] @relation("TheoryCategoryItems")
 
   createdAt DateTime @default(now()) @map("created_at")
@@ -108,32 +162,199 @@ model TheoryCategory {
   @@map("theory-category")
 }
 
-/// 模拟机培训目录树：自引用邻接表（结构模仿 TheoryCategory）
-/// 一级 = 年份（2025 年 / 2026 年），二级 = 月份（1 月 - 12 月）
-/// 模拟机练习记录等业务数据后续挂在月份节点下
+// ============================================================
+// 3. 理论题库（原始题目，题库可持续更新，历史考试靠快照保真）
+// ============================================================
 
-/// 模拟机目录类型：仿 CategoryTreeType
-/// YEAR = 系统固定骨架（2025/2026 年 + 12 个月，只读）；CUSTOM = 用户自建节点（可增删改）
-enum SimulatorTreeType {
-  YEAR // 年份/月份固定骨架
-  CUSTOM // 用户自建节点
+model TheoryDb {
+  id      String       @id @default(uuid()) @db.Uuid
+  content String // 题干内容（单选/多选题干后拼选项行，判断题仅题干）
+  type    QuestionType // 题型：单选/多选/填空/问答/判断
+  answer  String // 标准答案（多选可存 "A,B,C"，填空/问答存文本，判断存 T/F）
+  explain String? // 答案解析
+
+  // 原题库试题编号（V0-atctiku 导入去重与答案对应用）
+  examNo String? @map("exam_no")
+
+  // 所属目录（大类）
+  categoryId String? @map("category_id") @db.Uuid
+
+  category TheoryCategory? @relation("TheoryCategoryItems", fields: [categoryId], references: [id], onDelete: Restrict)
+
+  // 软删除，避免破坏已有试卷（硬删会被试卷关联 Restrict 挡住）
+  isActive Boolean @default(true) @map("is_active")
+
+  // 被哪些试卷引用
+  exerciseQuestions TheoryExerciseQuestion[]
+
+  // 历史考试答案引用（仅追溯用，原题删除不影响历史考试）
+  examAnswers TheoryExamAnswer[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([categoryId])
+  @@index([examNo])
+  @@index([isActive])
+  @@map("theory-db")
 }
+
+// ============================================================
+// 4. 理论试卷（一套试卷 = 若干题目关联）
+// ============================================================
+
+model TheoryExercise {
+  id          String  @id @default(uuid()) @db.Uuid
+  name        String
+  description String?
+
+  createdById String @map("created_by_id") @db.Uuid
+
+  createdBy User @relation("TheoryExerciseCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  // 试卷中的题目（替代原 source UUID 数组：可设独立分值/顺序，可外键约束）
+  questions TheoryExerciseQuestion[]
+
+  // 使用该试卷产生的考试（试卷删除后历史考试靠快照保留，关联置空）
+  exams TheoryExam[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([createdById])
+  @@map("theory-exercise")
+}
+
+// ============================================================
+// 5. 理论试卷题目关联：一道题可进多套试卷，一套试卷可含多道题
+// ============================================================
+
+model TheoryExerciseQuestion {
+  id String @id @default(uuid()) @db.Uuid
+
+  exerciseId String @map("exercise_id") @db.Uuid
+
+  exercise TheoryExercise @relation(fields: [exerciseId], references: [id], onDelete: Cascade)
+
+  questionId String @map("question_id") @db.Uuid
+
+  question TheoryDb @relation(fields: [questionId], references: [id], onDelete: Restrict)
+
+  sortOrder Int @default(0) @map("sort_order")
+
+  // 每道题独立分值
+  score Decimal @default(0) @db.Decimal(8, 2)
+
+  // 同一试卷内按位置排序（允许同一道题在试卷中出现多次）
+  @@unique([exerciseId, sortOrder])
+  @@index([questionId])
+  @@map("theory-exercise-question")
+}
+
+// ============================================================
+// 6. 理论考试实际记录：一条 = 一名学员的一次实际考试
+// 开始考试时保存整套试卷快照，题库更新不影响历史考试
+// ============================================================
+
+model TheoryExam {
+  id String @id @default(uuid()) @db.Uuid
+
+  // 原始试卷引用（试卷被删除时置空，历史考试靠快照保留）
+  exerciseId String? @map("exercise_id") @db.Uuid
+
+  exercise TheoryExercise? @relation(fields: [exerciseId], references: [id], onDelete: SetNull)
+
+  // 考试开始时保存的试卷级快照（试卷名称、ID、题目数量等；
+  // 每道题的完整内容在 TheoryExamAnswer.questionSnapshot，避免重复存储）
+  exerciseSnapshot Json @map("exercise_snapshot")
+
+  traineeId String @map("trainee_id") @db.Uuid
+
+  trainee User @relation("TheoryExamTrainee", fields: [traineeId], references: [id], onDelete: Restrict)
+
+  instructorId String @map("instructor_id") @db.Uuid
+
+  instructor User @relation("TheoryExamInstructor", fields: [instructorId], references: [id], onDelete: Restrict)
+
+  status TheoryExamStatus @default(PENDING)
+
+  score Decimal? @db.Decimal(8, 2)
+
+  startedAt   DateTime? @map("started_at")
+  completedAt DateTime? @map("completed_at")
+
+  // 每道题的实际作答
+  answers TheoryExamAnswer[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([traineeId, createdAt])
+  @@index([instructorId, createdAt])
+  @@index([exerciseId])
+  @@map("theory-exam")
+}
+
+// ============================================================
+// 7. 理论考试答案 + 历史题目快照
+// 每道题一条：保存当时的题干/题型/选项/标准答案/解析 + 学员作答与得分
+// ============================================================
+
+model TheoryExamAnswer {
+  id String @id @default(uuid()) @db.Uuid
+
+  examId String @map("exam_id") @db.Uuid
+
+  exam TheoryExam @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  // 原始题目引用，仅用于追溯；原题删除不影响历史考试
+  questionId String? @map("question_id") @db.Uuid
+
+  question TheoryDb? @relation(fields: [questionId], references: [id], onDelete: SetNull)
+
+  sortOrder Int @default(0) @map("sort_order")
+
+  // 当时的题干、题型、选项、标准答案、解析等完整快照
+  // 注意：标准答案只能由后端保存，不能返回给正在答题的学员
+  questionSnapshot Json @map("question_snapshot")
+
+  // 学员实际作答
+  answer String?
+
+  // 本题得分
+  score Decimal? @db.Decimal(8, 2)
+
+  // 本题当时的满分
+  maxScore Decimal @default(0) @map("max_score") @db.Decimal(8, 2)
+
+  @@unique([examId, sortOrder])
+  @@index([questionId])
+  @@map("theory-exam-answer")
+}
+
+// ============================================================
+// 8. 模拟机目录树：只负责目录（年份/月份骨架 + 用户自建分类），
+//    不再被培训安排/执行记录直接引用
+// ============================================================
 
 model SimulatorCategory {
   id   String @id @default(uuid()) @db.Uuid
   name String
 
-  // 父节点
-  parentId String?             @map("parent_id") @db.Uuid
-  parent   SimulatorCategory?  @relation("SimulatorCategoryTree", fields: [parentId], references: [id])
+  parentId String? @map("parent_id") @db.Uuid
+
+  parent SimulatorCategory? @relation("SimulatorCategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
+
   children SimulatorCategory[] @relation("SimulatorCategoryTree")
 
-  // 节点类型：年份/月份骨架（YEAR，只读）/ 用户自建（CUSTOM，可编辑）
-  // 新建的节点一律由后端强制写 CUSTOM，前端传什么都被忽略
+  // YEAR = 系统固定骨架（2025/2026 年 + 12 个月，只读）；CUSTOM = 用户自建节点
+  // 新建节点由后端强制写 CUSTOM
   treeType SimulatorTreeType @default(CUSTOM) @map("tree_type")
 
-  // 同级排序（年份：2025=0 / 2026=1；月份：1-12）
   sortOrder Int @default(0) @map("sort_order")
+
+  // 目录下的完整练习
+  exercises SimulatorExercise[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -142,79 +363,244 @@ model SimulatorCategory {
   @@map("simulator-category")
 }
 
-/// 理论题库：单选/多选/填空/问答/判断，带标准答案与解析
-model TheoryDb {
-  id      String       @id @default(uuid()) @db.Uuid // 主键 uuid
-  content String // 题干内容（单选/多选题干后拼选项行，判断题仅题干）
-  type    QuestionType // 题型：单选/多选/填空/问答/判断
-  answer  String // 标准答案（多选可存 "A,B,C"，填空/问答存文本，判断存 T/F）
-  explain String? // 答案解析
+// ============================================================
+// 9. 模拟机完整练习（原 SimulatorDb 改名，一条 JSON = 一整套完整练习，如 FX-261201）
+//    培训安排/执行记录引用本表而非目录表
+// ============================================================
 
-  // ---- 原题库试题编号 ----
-  examNo String? @map("exam_no") // V0-atctiku 原题库的试题编号（导入去重与答案对应用）
+model SimulatorExercise {
+  id   String @id @default(uuid()) @db.Uuid
+  name String // 练习名称（如 FX-261201）
+  data Json // 练习内容（JSON 自由结构，保留原 exercise_editor 的 {key: value} 形态）
 
-  // ---- 所属目录（大类）----
-  // onDelete: Restrict —— 数据库层面兜底：目录仍被题目引用时禁止删除
-  categoryId String?         @map("category_id") @db.Uuid // 目录节点（theory-category 表 uuid，允许先建题后归类）
-  category   TheoryCategory? @relation("TheoryCategoryItems", fields: [categoryId], references: [id], onDelete: Restrict)
+  categoryId String @map("category_id") @db.Uuid
+
+  category SimulatorCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+
+  createdById String @map("created_by_id") @db.Uuid
+
+  createdBy User @relation("SimulatorExerciseCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  // 被计划安排引用
+  assignments SimulatorAssignment[]
+
+  // 历史执行记录（练习删除后历史记录靠快照保留，关联置空）
+  records SimulatorRecord[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  @@map("theory-db")
+  @@index([categoryId])
+  @@index([createdById])
+  @@map("simulator-exercise")
 }
 
-/// 理论考试（试卷）：由若干 theory-db 题目组成，source 保存题库 uuid 数组
-model TheoryExercise {
-  id     String   @id @default(uuid()) @db.Uuid // 主键 uuid
-  source String[] @db.Uuid // 题目来源：theory-db 表的 uuid 数组
-  // 注意：PG 的 uuid 数组无法加外键约束，
-  // 引用有效性由应用层保证（增删题时同步维护）
+// ============================================================
+// 10. 模拟机培训计划主表：一个计划包含多条安排
+// ============================================================
 
-  // ---- 创建人 ----
-  createrId String @map("creater_id") @db.Uuid // 创建人（user 表 uuid）
-  creater   User   @relation("TheoryExerciseCreater", fields: [createrId], references: [id])
+model SimulatorPlan {
+  id   String @id @default(uuid()) @db.Uuid
+  name String
+
+  startDate DateTime? @map("start_date") @db.Date
+  endDate   DateTime? @map("end_date") @db.Date
+
+  status SimulatorPlanStatus @default(DRAFT)
+
+  description String?
+
+  createdById String @map("created_by_id") @db.Uuid
+
+  createdBy User @relation("SimulatorPlanCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  // 计划下的具体安排（计划删除时级联删除安排）
+  assignments SimulatorAssignment[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  @@map("theory-exercise")
+  @@index([status, startDate])
+  @@map("simulator-plan")
 }
 
-/// 模拟机考试记录：学员 + 监考教员 + 分数
-model SimulatorExam {
-  id    String @id @default(uuid()) @db.Uuid // 主键 uuid
-  score Float? // 分数（未考试时为空）
+// ============================================================
+// 11. 模拟机培训安排：一条安排 = 一个计划 + 一个教员 + 一套练习 + 一个时间
+//     不设整体 status：一条安排 5 个学员可能 3 完成/1 进行/1 未开始，
+//     完成情况按学员的实际记录统计；安排取消用 cancelled_at 表达
+// ============================================================
 
-  // ---- 学员 ----
-  traineeId String @map("trainee_id") @db.Uuid // 学员（user 表 uuid）
-  trainee   User   @relation("SimulatorExamTrainee", fields: [traineeId], references: [id])
+model SimulatorAssignment {
+  id String @id @default(uuid()) @db.Uuid
 
-  // ---- 教员 ----
-  instructorId String @map("instructor_id") @db.Uuid // 教员（user 表 uuid）
-  instructor   User   @relation("SimulatorExamTeacher", fields: [instructorId], references: [id])
+  planId String @map("plan_id") @db.Uuid
+
+  plan SimulatorPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  // 计划教员
+  instructorId String @map("instructor_id") @db.Uuid
+
+  instructor User @relation("SimulatorAssignmentInstructor", fields: [instructorId], references: [id], onDelete: Restrict)
+
+  // 计划练习（指向具体练习而非目录）
+  exerciseId String @map("exercise_id") @db.Uuid
+
+  exercise SimulatorExercise @relation(fields: [exerciseId], references: [id], onDelete: Restrict)
+
+  scheduledAt DateTime? @map("scheduled_at")
+
+  // 安排取消信息（替代原整体 status）
+  cancelledAt  DateTime? @map("cancelled_at")
+  cancelReason String?   @map("cancel_reason")
+
+  remark String?
+
+  // 安排下的学员关联
+  trainees SimulatorAssignmentTrainee[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  @@map("simulator-exam")
+  @@index([planId])
+  @@index([instructorId, scheduledAt])
+  @@index([exerciseId])
+  @@map("simulator-assignment")
 }
 
-/// 理论考试记录：学员 + 监考教员 + 分数
-model TheoryExam {
-  id    String @id @default(uuid()) @db.Uuid // 主键 uuid
-  score Float? // 分数（未考试时为空）
+// ============================================================
+// 12. 安排学员关联：一条安排可以有多个学员，一个学员可参加多项安排
+// ============================================================
 
-  // ---- 学员 ----
-  traineeId String @map("trainee_id") @db.Uuid // 学员（user 表 uuid）
-  trainee   User   @relation("TheoryExamTrainee", fields: [traineeId], references: [id])
+model SimulatorAssignmentTrainee {
+  id String @id @default(uuid()) @db.Uuid
 
-  // ---- 教员 ----
-  instructorId String @map("instructor_id") @db.Uuid // 教员（user 表 uuid）
-  instructor   User   @relation("TheoryExamTeacher", fields: [instructorId], references: [id])
+  assignmentId String @map("assignment_id") @db.Uuid
+
+  assignment SimulatorAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+
+  traineeId String @map("trainee_id") @db.Uuid
+
+  trainee User @relation("SimulatorAssignmentTraineeUser", fields: [traineeId], references: [id], onDelete: Restrict)
+
+  // 一个学员可以有多次实际执行
+  records SimulatorRecord[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // 同一安排同一学员只挂一条
+  @@unique([assignmentId, traineeId])
+  @@index([traineeId])
+  @@map("simulator-assignment-trainee")
+}
+
+// ============================================================
+// 13. 模拟机实际培训记录：一条记录 = 一个学员的一次实际培训
+//     与计划完全独立：
+//     - assignmentTraineeId 指向计划学员（计划外培训为空，SetNull 保留记录）
+//     - traineeId 是实际参加的人（与计划学员可能不同，后端事务内校验一致性）
+//     - exerciseId + exerciseSnapshot 保存实际练习与完整练习快照，
+//       原练习内容修改不影响历史记录
+// ============================================================
+
+model SimulatorRecord {
+  id String @id @default(uuid()) @db.Uuid
+
+  // 对应计划学员，计划外培训为空
+  assignmentTraineeId String? @map("assignment_trainee_id") @db.Uuid
+
+  assignmentTrainee SimulatorAssignmentTrainee? @relation(fields: [assignmentTraineeId], references: [id], onDelete: SetNull)
+
+  // 实际教员
+  instructorId String @map("instructor_id") @db.Uuid
+
+  instructor User @relation("SimulatorRecordInstructor", fields: [instructorId], references: [id], onDelete: Restrict)
+
+  // 实际学员
+  traineeId String @map("trainee_id") @db.Uuid
+
+  trainee User @relation("SimulatorRecordTrainee", fields: [traineeId], references: [id], onDelete: Restrict)
+
+  // 实际使用的练习（原练习删除后置空，历史靠快照保留）
+  exerciseId String? @map("exercise_id") @db.Uuid
+
+  exercise SimulatorExercise? @relation(fields: [exerciseId], references: [id], onDelete: SetNull)
+
+  // 实际执行时的完整练习快照（创建记录时由后端从 SimulatorExercise.data 复制）
+  exerciseSnapshot Json @map("exercise_snapshot")
+
+  startedAt   DateTime? @map("started_at")
+  completedAt DateTime? @map("completed_at")
+
+  status SimulatorRecordStatus @default(PENDING)
+
+  result String? // 考核结果
+  remark String? // 执行备注
+
+  // 一条执行记录对应一条评价（学员自评与教员评价分开字段保存）
+  evaluation SimulatorEvaluation?
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  @@map("theory-exam")
+  @@index([traineeId, startedAt])
+  @@index([instructorId, startedAt])
+  @@index([assignmentTraineeId])
+  @@index([exerciseId])
+  @@map("simulator-record")
+}
+
+// ============================================================
+// 14. 模拟机培训评价（原两张评价表合并）：一条实际记录对应一条评价
+//     前端仍可分成两个独立组件（学员只编辑自评部分、教员只编辑评价部分），
+//     读写权限由后端校验
+// ============================================================
+
+model SimulatorEvaluation {
+  id String @id @default(uuid()) @db.Uuid
+
+  // 一条执行记录只有一份评价
+  recordId String @unique @map("record_id") @db.Uuid
+
+  record SimulatorRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
+
+  // 学员自评
+  traineeContent String? @map("trainee_content")
+  traineeDetail  Json?   @map("trainee_detail")
+
+  // 教员评价
+  instructorContent String? @map("instructor_content")
+  instructorDetail  Json?   @map("instructor_detail")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("simulator-evaluation")
+}
+
+// ============================================================
+// 15. 系统事件日志：记录「XX用户 登陆了」这类事件，前端时间线展示
+// ============================================================
+
+model EventLog {
+  id String @id @default(uuid()) @db.Uuid
+
+  userId String? @map("user_id") @db.Uuid
+
+  user User? @relation("EventLogActor", fields: [userId], references: [id], onDelete: SetNull)
+
+  // 操作人姓名快照
+  userName String @map("user_name")
+
+  action  String // 动作标识：login / logout / login_failed …
+  content String // 展示文本：「张三 登陆了系统」
+
+  ip     String?
+  detail Json?
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
+  @@index([action, createdAt])
+  @@map("event-log")
 }

@@ -92,3 +92,18 @@ export const simulatorCategoryApi = {
   // 删除（有子目录时后端拒绝）
   remove: (id) => client.delete(`/simulator-categories/${id}`),
 };
+
+// ---------- 模拟机练习内容（simulator-db：挂目录节点下，按条记录存储，创建人取登录态）----------
+export const simulatorDbApi = {
+  // 某目录下的内容记录（新→旧）：[{ id, category_id, data, creater_id, ... }]
+  list: (categoryId) => client.get('/simulator-dbs', { params: { category_id: categoryId } }),
+
+  // 新建记录：{ category_id, data }（creater_id 由后端从登录 Session 取）
+  create: (data) => client.post('/simulator-dbs', data),
+
+  // 更新记录内容：{ data }（目录关联与创建人不可变）
+  update: (id, data) => client.put(`/simulator-dbs/${id}`, { data }),
+
+  // 删除记录
+  remove: (id) => client.delete(`/simulator-dbs/${id}`),
+};

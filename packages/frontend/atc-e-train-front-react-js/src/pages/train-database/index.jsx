@@ -1,4 +1,4 @@
-// src/pages/train-library/index.jsx - 训练资料库：Chrome 风格页签（模拟机 / 理论 / 其他）
+// src/pages/train-database/index.jsx - 训练资料库：Chrome 风格页签（模拟机 / 理论 / 其他）
 // 各页签内容暂留空，后续按需填充
 import { useState } from 'react';
 import { Plane, BookOpen, MoreHorizontal } from 'lucide-react';
@@ -10,7 +10,7 @@ const TABS = [
   { key: 'other', label: '其他', icon: MoreHorizontal },
 ];
 
-export default function TrainLibrary() {
+export default function TrainDatabase() {
   const [active, setActive] = useState('simulator');
 
   return (

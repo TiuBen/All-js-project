@@ -2,15 +2,14 @@
 // 树结构：顶层 2025 年 / 2026 年（tree_type=YEAR 骨架）→ 12 个月（YEAR）→ 用户自建节点（CUSTOM）
 // CRUD 走 simulatorCategoryApi，操作成功后重新拉树（树数据以后端为唯一事实源，不在前端维护副本）
 import { create } from 'zustand';
-import { CalendarDays, FileText } from 'lucide-react';
 import { simulatorCategoryApi } from '../api';
 
-// 后端嵌套树 → TreeViewer 节点：骨架（年/月）用日历图标，自建节点（CUSTOM）用文件图标
+// 后端嵌套树 → TreeViewer 节点（不传 icon，用 TreeViewer 的层级图标：
+// 一级 FolderTree / 二级 Folder|FolderOpen / 三级及更深 FileText）
 function buildNodes(nodes) {
   return nodes.map((c) => ({
     id: c.id,
     label: c.name,
-    icon: c.tree_type === 'CUSTOM' ? FileText : CalendarDays,
     ...(c.children && c.children.length
       ? { meta: String(c.children.length), children: buildNodes(c.children) }
       : {}),

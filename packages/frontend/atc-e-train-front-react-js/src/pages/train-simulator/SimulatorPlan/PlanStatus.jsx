@@ -1,4 +1,4 @@
-// src/pages/train-simulator/SimulatorSchedule/SchduleStatus.jsx - 培训安排数据统计（占位）
+// src/pages/train-simulator/SimulatorPlan/PlanStatus.jsx - 培训安排数据统计（占位）
 // 简单统计卡：从 schedules（内存态安排记录）实时算出，后续接口化时逻辑不变
 import { useMemo } from 'react';
 
@@ -9,7 +9,7 @@ const StatItem = ({ num, label }) => (
   </div>
 );
 
-export default function SchduleStatus({ schedules = {}, exercises = [], users = [], className = '' }) {
+export default function PlanStatus({ schedules = {}, exercises = [], users = [], className = '' }) {
   const stats = useMemo(() => {
     const drafts = Object.values(schedules).filter((d) => d);
     return {

@@ -1,14 +1,19 @@
-// src/App.jsx - 路由总入口：后台布局 + 业务页面
+// src/App.jsx - 路由总入口：登录守卫 + 后台布局 + 业务页面
+// 启动时 GET /api/auth/me 检查 Session Cookie（howto.md 第五节）：
+//   已登录 → 进入管理系统；未登录 → 登录页；检查中 → 全屏加载
+import { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import AdminLayout from './layouts/AdminLayout';
+import Login from './pages/login';
+import useUserStore from './store/userStore';
 import WorkbenchPage from './pages/workbench/WorkbenchPage';
 import SimulatorForm from './pages/SimulatorForm';
 import TheoryForm from './pages/TheoryForm';
 import TrainSimulator from './pages/train-simulator';
 import TrainTheory from './pages/train-theory';
-import TrainLibrary from './pages/train-library';
+import TrainDatabase from './pages/train-database';
 import SimulatorExerciseDatabase from './pages/train-simulator/SimulatorExerciseDatabase';
-import SimulatorSchedule from './pages/train-simulator/SimulatorSchedule';
+import SimulatorPlan from './pages/train-simulator/SimulatorPlan';
 import SimulatorExamTeacher from './pages/train-simulator/SimulatorExamTeacher';
 import SimulatorExamStudent from './pages/train-simulator/SimulatorExamStudent';
 import TheoryExerciseDatabase from './pages/train-theory/TheoryExerciseDatabase';
@@ -21,6 +26,28 @@ import TrainingItemsPage from './pages/TrainingItemsPage';
 import Profile from './pages/Profile';
 
 export default function App() {
+  const authChecked = useUserStore((s) => s.authChecked);
+  const currentUser = useUserStore((s) => s.currentUser);
+
+  // 启动时检查登录态（结果缓存在 userStore，路由切换不重复检查）
+  useEffect(() => {
+    useUserStore.getState().initAuth();
+  }, []);
+
+  // 登录态检查中：全屏加载（避免登录页闪现）
+  if (!authChecked) {
+    return (
+      <div className="h-screen flex items-center justify-center text-sm text-gray-400">
+        正在检查登录状态…
+      </div>
+    );
+  }
+
+  // 未登录：只渲染登录页（不挂后台布局与路由）
+  if (!currentUser) {
+    return <Login />;
+  }
+
   return (
     <BrowserRouter>
       <Routes>
@@ -31,7 +58,7 @@ export default function App() {
           <Route path="/simulator" element={<TrainSimulator />}>
             <Route index element={<Navigate to="database" replace />} />
             <Route path="database" element={<SimulatorExerciseDatabase />} />
-            <Route path="arrange" element={<SimulatorSchedule />} />
+            <Route path="plan" element={<SimulatorPlan />} />
             <Route path="mentoring" element={<SimulatorExamTeacher />} />
             <Route path="training" element={<SimulatorExamStudent />} />
           </Route>
@@ -48,7 +75,7 @@ export default function App() {
           <Route path="/tasks/:id" element={<TaskDetail />} />
           <Route path="/tasks/:id/score" element={<ScorePage />} />
           <Route path="/training-items" element={<TrainingItemsPage />} />
-          <Route path="/library" element={<TrainLibrary />} />
+          <Route path="/library" element={<TrainDatabase />} />
           <Route path="/profile" element={<Profile />} />
           <Route path="*" element={<Navigate to="/workbench" replace />} />
         </Route>

@@ -11,7 +11,7 @@ import TextInput from './components/TextInput';
 import DateTimeRange from './components/DateTimeRange';
 import Select from '../../../components/Select';
 
-export default function NewTaskDialog({ open, onClose }) {
+export default function NewTaskDialog({ open, onClose, initialDate }) {
   const dialogRef = useRef(null);
   const { formOptions, loadDict } = useDictStore();
   const createTask = useTaskStore((s) => s.createTask);
@@ -30,6 +30,17 @@ export default function NewTaskDialog({ open, onClose }) {
     if (open && !el.open) el.showModal();
     if (!open && el.open) el.close();
   }, [open]);
+
+  // 每次打开时重置表单：有 initialDate（右键日历的日期）就预填那天，否则用今天
+  useEffect(() => {
+    if (!open) return;
+    const d = initialDate || dayjs();
+    setTitle('');
+    setStudent('');
+    setRemark('');
+    setStart(d.format('YYYY-MM-DD') + 'T09:00');
+    setEnd(d.format('YYYY-MM-DD') + 'T09:30');
+  }, [open, initialDate]);
 
   // 首次挂载拉一次字典（学员下拉用）
   useEffect(() => {

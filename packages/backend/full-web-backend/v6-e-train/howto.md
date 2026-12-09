@@ -1,590 +1,1112 @@
-你的这个目录树设计，我建议采用 **“数据库负责记录目录层级，后端负责权限和目录规则，前端负责展示和操作入口控制”** 的方案。
+我建议我们先只实现 **方式 1：React 网站输入账号密码登录**，暂时不考虑微信扫码，也不改动小程序的登录逻辑。
 
-这里有一个很重要的原则：
+结合你现有的 Express.js + PostgreSQL + Prisma 技术栈，我推荐采用：
 
-**不能只依靠前端隐藏右键菜单来保护执照题库。必须在后端限制，避免通过 API 直接修改目录。**
+**React-JS + Express.js + PostgreSQL + Prisma + Argon2id + HttpOnly Cookie Session**
 
-结合你的截图和 Prisma Schema，我建议把题库目录分成两种类型：
+我比较倾向于使用 Cookie Session，而不是把 JWT 存在浏览器的 localStorage 中。对于你这种内部培训管理系统，账号密码登录、权限管理、退出登录和后续微信登录都比较容易统一。
 
-- **执照题库（LICENSE）**：系统固定目录，根节点及其所有后代均为只读。
-- **地方题库（LOCAL）**：用户可以管理目录，创建子级、同级，重命名、删除、调整同级顺序。
+## **一、整体登录架构**
 
-两种目录在数据库中使用同一张 `theory-category` 表，不需要拆成两张表。
+**React-JS 网站**
 
-## **一、先明确目录树的规则**
+账号 + 密码 + 登录按钮
 
-**执照题库**
+HTTPS POST /api/auth/password
 
-系统固定 · 只读
+**Express.js**
 
-&#x20;第一部分 基础知识
+1. 获取真实客户端 IP
+2. 识别 IP 所属省份
+3. 检查省份白名单
+4. 查询用户及账号状态
+5. 验证密码哈希
+6. 创建登录 Session
 
-只读
+**PostgreSQL**
 
-第1部分
+用户、密码哈希、地区策略
 
-飞行原理
+**Session 存储**
 
-航空气象
+Redis 或 PostgreSQL
 
-航空器及应用
+**登录成功**
 
-航空情报
+通过 HttpOnly Cookie 维持登录状态
 
-空域
+## **二、我推荐的技术选择**
 
-空中导航
+| 模块         | 推荐技术               | 用途          |
+| ---------- | ------------------ | ----------- |
+| 前端         | React-JS           | 登录页面        |
+| 后端         | Express.js         | 登录接口        |
+| 数据库        | PostgreSQL         | 用户和登录记录     |
+| ORM        | Prisma             | 数据库操作       |
+| 密码哈希       | Argon2id           | 安全存储密码      |
+| Session    | express-session    | 管理登录状态      |
+| Session 存储 | PostgreSQL 或 Redis | 持久化 Session |
+| IP 识别      | MaxMind GeoLite2   | 识别省份        |
+| 登录保护       | express-rate-limit | 防止暴力尝试      |
 
-空中交通管制一般规定
+我不建议自己发明密码加密算法，也不建议明文保存密码。Argon2id 是优先考虑的密码哈希方案。
 
-人为因素
+## **三、网站登录页面怎么设计？**
 
-通信、导航和监视设备
+我建议采用比较简洁的内部管理系统风格，不需要太复杂。
 
-通用航空
+**E-TRAIN**
 
-&#x20;第二部分 专业基础知识
+培训管理系统
 
-只读
+账号
 
-&#x20;第三部分 英语知识
+请输入员工账号
 
-只读
+密码
 
-**地方题库**
+请输入登录密码
 
-可编辑
+记住登录状态
 
-&#x20;地方题库
+忘记密码？
 
-&#x20;自定义章节 A
+**登 录**
 
-&#x20;自定义章节 B
+仅限授权员工使用
 
-需要保证以下规则：
+登录页面布局示意，不是实际登录接口。
 
-| 操作      | 执照题库 | 地方题库 |
-| ------- | ---- | ---- |
-| 新建子级    | 禁止   | 允许   |
-| 新建同级    | 禁止   | 允许   |
-| 上移 / 下移 | 禁止   | 允许   |
-| 删除      | 禁止   | 允许   |
-| 重命名     | 禁止   | 允许   |
-| 跨题库移动   | 禁止   | 禁止   |
+我的建议：
 
-另外，根目录应该始终固定在最上面：
+- 账号使用员工编号或用户名，不建议强制手机号。
+- 密码支持显示/隐藏。
+- 不要提供公开注册功能。
+- 忘记密码由管理员重置，或者以后接入微信身份验证。
+- 记住登录状态应该通过 Session 有效期实现，而不是把密码保存在浏览器。
 
-1. 执照题库
-2. 地方题库
+## **四、Express 后端具体怎么处理？**
 
-地方题库下面的节点可以自由调整顺序，但不能移动到执照题库下面。
+建议先实现以下接口：
 
-## **二、修改 Prisma Schema**
+| 接口                   | 方法   | 功能       |
+| -------------------- | ---- | -------- |
+| `/api/auth/password` | POST | 账号密码登录   |
+| `/api/auth/me`       | GET  | 获取当前登录用户 |
+| `/api/auth/logout`   | POST | 退出登录     |
 
-你目前的 `TheoryCategory` 使用的是邻接表结构：
-
-```
-parentId String?
-parent   TheoryCategory?
-children TheoryCategory[]
-```
-
-这个设计完全可以保留，不需要改成其他树形结构。
-
-我只建议增加一个字段：`treeType`，用来标识节点属于哪一种题库。
-
-### **1. 增加枚举**
-
-```
-/// 题库目录类型
-enum CategoryTreeType {
-  LICENSE // 执照题库
-  LOCAL   // 地方题库
-}
-```
-
-### **2. 修改 TheoryCategory**
-
-下面是可以直接替换的版本：
+登录时的业务顺序：
 
 ```
-
-model TheoryCategory {
-  id        String  @id @default(uuid()) @db.Uuid
-  name      String
-
-  // 父节点
-  parentId  String? @map("parent_id") @db.Uuid
-  parent    TheoryCategory? @relation("TheoryCategoryTree", fields: [parentId], references: [id])
-  children  TheoryCategory[] @relation("TheoryCategoryTree")
-
-  // 所属题库类型：执照题库 / 地方题库
-  treeType  CategoryTreeType @default(LOCAL) @map("tree_type")
-
-  // 同级排序
-  sortOrder Int @default(0) @map("sort_order")
-
-  // 该目录下的理论题目
-  theoryItems TheoryDb[]
-
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
-
-  @@index([parentId, sortOrder])
-  @@index([treeType])
-  @@map("theory-category")
-}
-
+收到账号密码
+    ↓
+IP 省份识别
+    ↓
+省份白名单验证
+    ↓
+查询 PostgreSQL 用户
+    ↓
+检查用户是否启用
+    ↓
+Argon2id 验证密码
+    ↓
+重新生成 Session ID
+    ↓
+设置 HttpOnly Cookie
+    ↓
+返回用户基本信息
 ```
 
-这里为什么不直接增加 `isEditable`？
+这里有几个安全要求：
 
-因为 `treeType` 表达的是业务归属，而不是单纯的权限。
+1. 登录接口增加频率限制，防止暴力破解。
+2. 不区分账号不存在和密码错误，避免泄露用户信息。
+3. 密码使用 Argon2id 哈希，不能加密后存储或明文存储。
+4. 登录成功后重新生成 Session ID，避免 Session Fixation。
+5. Cookie 使用 `HttpOnly`、`Secure`、`SameSite`。
+6. 生产环境不能使用 `express-session` 默认的 MemoryStore。
 
-例如：
+这些做法与 Express 和 OWASP 的安全建议一致。
 
-- `LICENSE`：属于执照题库，整个分支不可编辑。
-- `LOCAL`：属于地方题库，整个分支允许编辑。
+[image](https://www.google.com/s2/favicons?domain=https://expressjs.com\&sz=32)
 
-这样以后即使增加其他题库类型，也比较容易扩展。
+Express.js+3
 
-**注意：** `treeType` 是冗余保存的信息，创建子节点时必须继承父节点的 `treeType`，不能由前端随意传递。
 
-### **3. 初始化目录数据**
 
-你的根节点建议固定为：
+## **五、React 前端如何保持登录状态？**
 
-| name | parentId | treeType | sortOrder |
-| ---- | -------- | -------- | --------- |
-| 执照题库 | null     | LICENSE  | 0         |
-| 地方题库 | null     | LOCAL    | 1         |
+我建议不要让 Zustand 或 localStorage 保存登录凭证。
 
-它们的所有子节点都继承各自根节点的 `treeType`。
-
-例如：
+React 的流程：
 
 ```
-执照题库        LICENSE
-├── 第一部分    LICENSE
-│   ├── 飞行原理 LICENSE
-│   └── 航空气象 LICENSE
-│
-地方题库        LOCAL
-├── 地方章节A   LOCAL
-└── 地方章节B   LOCAL
+打开网站
+   ↓
+GET /api/auth/me
+   ↓
+检查 Session Cookie
+   ↓
+   ├── 已登录 → 进入系统
+   │
+   └── 未登录 → 跳转登录页
 ```
 
-不要忘记：如果数据库已经存在目录，执行迁移时必须先把现有目录按照根节点回填 `treeType`，不能直接依赖 `@default(LOCAL)`，否则原有执照题库会被错误标记成地方题库。
-
-## **三、右键菜单设计**
-
-我建议你保留目前的六个操作，不需要增加太多菜单。
-
-但应该根据当前选中的节点动态控制菜单。
-
-### **1. 地方题库根节点**
-
-右键「地方题库」：
-
-在当前层级新建子级
-
-选中节点上移
-
-选中节点下移
-
-删除此节点
-
-重命名
-
-根节点不允许删除、重命名、调整顺序，也不提供新建同级，因为根节点由系统固定。
-
-### **2. 地方题库的普通子节点**
-
-右键「地方章节 A」：
-
-在当前层级新建子级
-
-在当前层级新建同级
-
-选中节点上移
-
-选中节点下移
-
-删除此节点
-
-重命名
-
-### **3. 执照题库及其所有后代**
-
-**只读目录**
-
-右键时不显示任何修改菜单。
-
-如果需要，可以显示一个普通的「查看目录信息」，但不允许执行写操作。
-
-这里有一个细节：
-
-假设选中的是「第一部分」下面的「飞行原理」，新建同级应该创建在「第一部分」下面，而不是根目录下面。
-
-也就是说：
-
-- 新建子级：`parentId = 当前节点.id`
-- 新建同级：`parentId = 当前节点.parentId`
-
-## **四、后端必须实施的权限判断**
-
-这是整个设计最重要的部分。
-
-不要相信前端传过来的：
+登录成功后：
 
 ```
-{
-  treeType: "LOCAL"
-}
-```
-
-因为用户可以自己修改请求，把执照题库节点伪装成地方题库节点。
-
-后端应该通过数据库查询当前节点，判断它真实所属的题库。
-
-### **1. 新建子级**
-
-```
-export async function createChildCategory(categoryId, name) {
-  return prisma.$transaction(async (tx) => {
-    const parent = await tx.theoryCategory.findUnique({
-      where: { id: categoryId },
-    });
-
-    if (!parent) {
-      throw new Error("目录不存在");
-    }
-
-    if (parent.treeType !== "LOCAL") {
-      throw new Error("执照题库不允许修改");
-    }
-
-    const lastChild = await tx.theoryCategory.findFirst({
-      where: { parentId: parent.id },
-      orderBy: { sortOrder: "desc" },
-    });
-
-    return tx.theoryCategory.create({
-      data: {
-        name,
-        parentId: parent.id,
-        treeType: parent.treeType,
-        sortOrder: (lastChild?.sortOrder ?? -1) + 1,
-      },
-    });
-  });
-}
-```
-
-这样，无论前端传什么参数，子节点都会继承父节点的真实类型。
-
-### **2. 新建同级**
-
-逻辑基本相同：
-
-```
-export async function createSiblingCategory(categoryId, name) {
-  return prisma.$transaction(async (tx) => {
-    const current = await tx.theoryCategory.findUnique({
-      where: { id: categoryId },
-    });
-
-    if (!current) {
-      throw new Error("目录不存在");
-    }
-
-    if (current.treeType !== "LOCAL") {
-      throw new Error("执照题库不允许修改");
-    }
-
-    // 根节点不能创建同级节点
-    if (!current.parentId) {
-      throw new Error("根目录不允许创建同级节点");
-    }
-
-    const lastSibling = await tx.theoryCategory.findFirst({
-      where: { parentId: current.parentId },
-      orderBy: { sortOrder: "desc" },
-    });
-
-    return tx.theoryCategory.create({
-      data: {
-        name,
-        parentId: current.parentId,
-        treeType: current.treeType,
-        sortOrder: (lastSibling?.sortOrder ?? -1) + 1,
-      },
-    });
-  });
-}
-```
-
-### **3. 上移和下移**
-
-我建议采用交换 `sortOrder` 的方式，而不是每次移动都重新修改所有节点。
-
-例如：
-
-```
-机场管制       sortOrder = 0
-进近管制       sortOrder = 1
-进近雷达管制   sortOrder = 2
-```
-
-点击「进近管制」上移：
-
-```
-机场管制       sortOrder = 1
-进近管制       sortOrder = 0
-进近雷达管制   sortOrder = 2
-```
-
-注意，上移和下移只能在同一个父节点下面进行。
-
-实现时：
-
-1. 查询当前节点。
-2. 判断 `treeType === LOCAL`。
-3. 查询同级相邻节点。
-4. 使用事务交换两个节点的 `sortOrder`。
-5. 没有上一个或下一个节点时，直接返回，不执行操作。
-
-### **4. 删除节点**
-
-我建议采用比较保守的删除策略：
-
-- 有子目录：不允许删除。
-- 有关联题目：不允许删除。
-- 没有子目录、没有题目：允许删除。
-
-这样可以避免误删整个章节以及题目归属关系。
-
-```
-export async function deleteCategory(categoryId) {
-  return prisma.$transaction(async (tx) => {
-    const category = await tx.theoryCategory.findUnique({
-      where: { id: categoryId },
-      include: {
-        _count: {
-          select: {
-            children: true,
-            theoryItems: true,
-          },
-        },
-      },
-    });
-
-    if (!category) {
-      throw new Error("目录不存在");
-    }
-
-    if (category.treeType !== "LOCAL" || !category.parentId) {
-      throw new Error("该目录不允许删除");
-    }
-
-    if (
-      category._count.children > 0 ||
-      category._count.theoryItems > 0
-    ) {
-      throw new Error("该目录下存在子目录或题目，不能删除");
-    }
-
-    await tx.theoryCategory.delete({
-      where: { id: categoryId },
-    });
-  });
-}
-```
-
-重命名也采用同样的原则：后端重新查询节点，检查 `treeType`，禁止修改 `LICENSE`。
-
-## **五、关于跨题库移动，我建议直接从接口设计上杜绝**
-
-你目前的右键菜单只有：
-
-- 上移
-- 下移
-
-没有真正的跨父节点移动功能。
-
-我建议暂时不要提供拖拽移动目录的功能。
-
-如果以后需要拖拽，也必须额外判断：
-
-```
-if (source.treeType !== target.treeType) {
-  throw new Error("不允许跨题库移动目录");
-}
-
-if (source.treeType === "LICENSE") {
-  throw new Error("执照题库不允许移动");
-}
-```
-
-另外还要检查不能把一个目录移动到自己的后代节点下面，避免产生循环引用。
-
-这样即使将来增加拖拽排序，也不会破坏你的目录结构。
-
-## **六、前端如何判断右键菜单**
-
-前端不需要自己递归查询数据库判断权限，后端返回的每个节点已经包含 `treeType`。
-
-例如：
-
-```
-{
-  id: "uuid",
-  name: "飞行原理",
-  parentId: "uuid",
-  treeType: "LICENSE",
-  sortOrder: 1,
-  children: []
-}
-```
-
-右键菜单可以统一使用下面的判断：
-
-```
-const isReadOnly = node.treeType === "LICENSE";
-const isRoot = node.parentId === null;
-
-// 执照题库整个分支只读
-const canEdit = !isReadOnly;
-
-// 只有普通地方目录才能创建同级
-const canCreateSibling = canEdit && !isRoot;
-
-// 根目录不能删除、重命名、移动
-const canManageOrder = canEdit && !isRoot;
-```
-
-然后根据这些状态生成菜单：
-
-```
-const menuItems = [
-  ...(canEdit ? [
-    { key: "create-child", label: "新建子级" },
-  ] : []),
-
-  ...(canCreateSibling ? [
-    { key: "create-sibling", label: "新建同级" },
-  ] : []),
-
-  ...(canManageOrder ? [
-    { key: "move-up", label: "上移" },
-    { key: "move-down", label: "下移" },
-    { key: "rename", label: "重命名" },
-    { key: "delete", label: "删除此节点" },
-  ] : []),
-];
-```
-
-实际使用时，你还可以根据当前节点的同级位置，进一步隐藏不可执行的上移、下移操作。
-
-## **七、目录查询和排序**
-
-获取整个目录树时，建议后端一次性返回树形数据。
-
-根节点固定排序：
-
-```
-const categories = await prisma.theoryCategory.findMany({
-  where: {
-    parentId: null,
-  },
-  orderBy: {
-    sortOrder: "asc",
-  },
-  include: {
-    children: {
-      orderBy: {
-        sortOrder: "asc",
-      },
-      include: {
-        children: {
-          orderBy: {
-            sortOrder: "asc",
-          },
-        },
-      },
+await axios.post(
+    "/api/auth/password",
+    {
+        username,
+        password
     },
-  },
+    {
+        withCredentials: true
+    }
+);
+```
+
+后续请求：
+
+```
+axios.defaults.withCredentials = true;
+```
+
+建议使用 Nginx 将 `/api` 反向代理到 Express，让 React 和 API 使用同一个网站域名，这样 Cookie 配置会简单很多。
+
+如果采用 Cookie Session，还需要做好 CSRF 防护，不能因为使用 HttpOnly Cookie 就忽略这一点。
+
+## **六、我建议我们先确定两个技术细节**
+
+这会决定后续给你的代码如何组织。
+
+**1. 网站登录账号使用什么？**
+
+员工编号 / 用户名
+
+手机号
+
+员工编号或手机号都可以
+
+**2. Session 存在哪里？**
+
+PostgreSQL（不额外部署 Redis）
+
+Redis（独立 Session 存储）
+
+**3. 你现有的用户表和密码体系？**
+
+保留现有 User 表，增加或调整密码认证逻辑
+
+新建独立认证表
+
+先检查现有 Prisma Schema 再决定
+
+确认方案
+
+我个人倾向于：**员工编号/用户名 + PostgreSQL Session + 保留现有 User 表**。
+
+这样改动最小，而且以后增加微信扫码登录时，只需要增加微信身份认证入口，不需要重新设计整个登录系统。
+好，我们现在正式开始实现第一种登录方式。
+
+我会按照已经确定的方案，采用以下约定：
+
+已确定的技术方案
+
+| 项目         | 选择                       |
+| ---------- | ------------------------ |
+| 前端         | React-JS（不使用 TypeScript） |
+| 后端         | Express.js（ES Module）    |
+| 数据库        | PostgreSQL               |
+| ORM        | Prisma                   |
+| 用户表        | 保留现有 User 表              |
+| 登录账号       | 员工编号或用户名                 |
+| 密码验证       | Argon2id                 |
+| 登录状态       | express-session          |
+| Session 存储 | PostgreSQL               |
+| 身份凭证       | HttpOnly Cookie          |
+| 地区限制       | 登录时检查省份白名单               |
+
+我建议分成四个部分开发：
+
+1. 后端基础设施：Session、数据库连接、密码验证。
+2. 后端认证接口：登录、获取当前用户、退出登录。
+3. React 登录页面：账号密码表单、登录状态维护、路由保护。
+4. 地区限制：接入之前确定的 GeoIP 省份白名单。
+
+先把第一、二部分的基础结构做好。
+
+## **一、后端安装依赖**
+
+在负责用户认证的 Express 项目中执行：
+
+```
+pnpm add express-session connect-pg-simple pg argon2 express-rate-limit
+```
+
+各依赖的用途：
+
+| 依赖                 | 用途                      |
+| ------------------ | ----------------------- |
+| express-session    | 管理用户登录 Session          |
+| connect-pg-simple  | 将 Session 存入 PostgreSQL |
+| pg                 | PostgreSQL 连接池          |
+| argon2             | 密码哈希验证                  |
+| express-rate-limit | 限制登录尝试频率                |
+
+你现有项目已经使用 Prisma，因此继续沿用现有 Prisma Client，不需要为了 Session 再增加第二套 ORM。
+
+这里选择 `connect-pg-simple`，而不是自己编写 Session 存储逻辑。它可以独立管理 Session 表，不需要修改你的 User 表。
+
+## **二、后端目录结构**
+
+我建议在现有用户认证服务中增加以下结构：
+
+```
+user-info-api/
+│
+├── config/
+│   ├── prisma.js
+│   └── session.js
+│
+├── controllers/
+│   └── authController.js
+│
+├── services/
+│   └── authService.js
+│
+├── repositories/
+│   └── userRepository.js
+│
+├── middleware/
+│   ├── authenticate.js
+│   └── loginRateLimit.js
+│
+├── routes/
+│   └── authRoutes.js
+│
+├── app.js
+├── server.js
+└── .env
+```
+
+各部分职责：
+
+- `userRepository.js`：只负责查询现有用户表。
+- `authService.js`：处理密码验证和登录业务。
+- `authController.js`：处理 HTTP 请求和响应。
+- `session.js`：统一配置 PostgreSQL Session。
+- `authenticate.js`：验证用户是否已经登录。
+- `authRoutes.js`：集中管理认证接口。
+
+这样以后增加微信扫码登录时，只需要新增微信认证服务，不必重新设计 Session 体系。
+
+## **三、配置 PostgreSQL Session**
+
+### **1. 环境变量&#x20;**`.env`
+
+```
+NODE_ENV=development
+
+PORT=5183
+HOST=0.0.0.0
+
+DATABASE_URL="postgresql://用户名:密码@localhost:5432/e_train?schema=public"
+
+SESSION_SECRET="请替换成至少32字节的随机高强度密钥"
+```
+
+生成随机密钥：
+
+```
+openssl rand -hex 48
+```
+
+### **2.&#x20;**`config/session.js`
+
+```
+import session from "express-session";
+import connectPgSimple from "connect-pg-simple";
+import pg from "pg";
+
+const { Pool } = pg;
+
+const PgSession = connectPgSimple(session);
+
+// Session 使用独立 PostgreSQL 连接池
+const sessionPool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+
+    ssl: process.env.NODE_ENV === "production"
+        ? { rejectUnauthorized: true }
+        : false,
+
+    max: 5,
+});
+
+export const sessionMiddleware = session({
+    store: new PgSession({
+        pool: sessionPool,
+
+        tableName: "user_sessions",
+
+        createTableIfMissing: true,
+
+        pruneSessionInterval: 15 * 60,
+    }),
+
+    name: "e_train.sid",
+
+    secret: process.env.SESSION_SECRET,
+
+    resave: false,
+
+    saveUninitialized: false,
+
+    rolling: true,
+
+    cookie: {
+        httpOnly: true,
+
+        secure: process.env.NODE_ENV === "production",
+
+        sameSite: "lax",
+
+        maxAge: 8 * 60 * 60 * 1000,
+    },
 });
 ```
 
-上面只是展示到三级的示例。如果目录未来可能无限嵌套，建议后端使用递归查询或一次性查询全部节点，再在 JS 中组装树形结构。
+这里有几个设计细节：
 
-另外，根节点不应该开放给普通前端 API 创建、删除或者调整顺序。初始化时通过 Seed 创建即可。
+- Session 表自动创建，不需要手动写 Prisma Model。
+- Cookie 中只保存 Session ID，不保存用户密码。
+- 用户 ID 保存在服务器端 Session 中。
+- 默认登录有效期为 8 小时。
+- `rolling: true` 表示用户持续活动时续期。
 
-## **八、我还建议你做两个小调整**
+注意：`rolling` 不意味着永久有效，Cookie 和 Session 都有过期时间。
 
-**1. TheoryCategory 和 TheoryDb 的关系明确命名**
+如果生产环境 PostgreSQL 使用自签名证书，需要正确配置 CA，而不是直接关闭证书校验。
 
-你原来的 Schema 中有：
+## **四、用户查询与密码认证**
 
-```
-// TheoryCategory
-theoryItems TheoryDb[]
+这里我想先避免一个问题：**不能凭空修改你现有 User 表的字段。**
 
-// TheoryDb
-category TheoryCategory? @relation(
-  "TheoryCategoryItems",
-  fields: [categoryId],
-  references: [id]
-)
-```
+你之前分享过的 e-train Prisma Schema 版本中，并没有完整的 User 模型定义。现在我们确定要保留现有 User 表，因此应该先把数据库字段映射清楚。
 
-建议两边统一：
+我建议认证服务统一向上层返回这样的用户对象：
 
 ```
-// TheoryCategory
-theoryItems TheoryDb[] @relation("TheoryCategoryItems")
+{
+    id: "用户UUID",
+
+    passwordHash: "Argon2id哈希",
+
+    enabled: true,
+
+    profile: {
+        username: "用户名",
+        employeeNo: "员工编号",
+        displayName: "显示名称"
+    },
+
+    roles: []
+}
 ```
 
-**2. 数据库层面防止删除有题目的目录**
+这只是认证服务的标准数据结构，不要求你的 PostgreSQL 表也采用这些字段名称。
 
-可以考虑将 `TheoryDb` 的关系设置为：
+### **1.&#x20;**`repositories/userRepository.js`
 
 ```
-category TheoryCategory? @relation(
-  "TheoryCategoryItems",
-  fields: [categoryId],
-  references: [id],
-  onDelete: Restrict
-)
+import prisma from "../config/prisma.js";
+
+/**
+ * 根据员工编号或用户名查询用户
+ *
+ * 注意：
+ * 此处需要根据你现有 User Prisma Model
+ * 映射实际字段，不要直接照抄虚构字段。
+ */
+export async function findUserForLogin(loginId) {
+
+    // TODO:
+    // 1. 根据实际员工编号字段查询
+    // 2. 根据实际用户名字段查询
+    // 3. 返回统一的认证用户对象
+
+    throw new Error("User model mapping not implemented");
+}
+
+/**
+ * 根据用户 UUID 查询用户
+ */
+export async function findUserById(userId) {
+
+    // TODO:
+    // 根据现有 User Model 查询
+    // 返回统一的用户基本信息
+
+    throw new Error("User model mapping not implemented");
+}
 ```
 
-这样即使后端删除逻辑出现疏漏，也不会轻易删除仍然被题目引用的目录。
+我特意把这里留出来，是因为员工编号、用户名、密码哈希和启用状态必须准确对应你的实际 Schema。
 
-## **最终推荐的结构**
+### **2.&#x20;**`services/authService.js`
 
-## **题库目录管理架构**
+```
+import argon2 from "argon2";
 
-**LICENSE · 执照题库**
+import {
+    findUserForLogin,
+    findUserById
+} from "../repositories/userRepository.js";
 
-固定数据，由 Seed 或后台维护，不开放前端修改权限。
+/**
+ * 账号密码验证
+ */
+export async function verifyPasswordLogin(loginId, password) {
 
-**LOCAL · 地方题库**
+    const user = await findUserForLogin(loginId);
 
-允许创建子级、同级、重命名、删除和同级排序。
+    if (!user || !user.enabled || !user.passwordHash) {
+        return null;
+    }
 
-**PostgreSQL / Prisma**
+    const valid = await argon2.verify(
+        user.passwordHash,
+        password
+    );
 
-统一使用 TheoryCategory，通过 treeType 标识目录归属。
+    if (!valid) {
+        return null;
+    }
 
-**Express 后端业务校验**
+    return user;
+}
 
-每次修改重新查询数据库，校验题库类型、节点层级和操作合法性。
+/**
+ * 获取当前用户
+ */
+export async function getCurrentUser(userId) {
 
-**React 目录树**
+    const user = await findUserById(userId);
 
-根据 treeType 动态展示右键菜单，负责交互和目录展示。
+    if (!user || !user.enabled) {
+        return null;
+    }
 
-**我的最终建议：** 你现在的邻接表设计不需要推翻，增加 `treeType` 就可以满足当前需求。尤其不要为了实现目录权限，再额外拆出 `LicenseCategory` 和 `LocalCategory` 两张表，这会让后续题目查询、考试组卷和目录管理变得更复杂。
+    return user;
+}
+```
 
-还有一个值得提前考虑的问题：将来如果需要让教员维护地方题库、但普通学员只能查看，那么可以在现在的 `treeType` 基础上，再增加用户角色权限判断，两者互不冲突。
+### **3.&#x20;**`controllers/authController.js`
+
+```
+import {
+    verifyPasswordLogin,
+    getCurrentUser
+} from "../services/authService.js";
+
+/**
+ * POST /api/auth/password
+ */
+export async function passwordLogin(req, res, next) {
+
+    try {
+
+        const { loginId, password } = req.body;
+
+        if (
+            typeof loginId !== "string" ||
+            typeof password !== "string" ||
+            !loginId.trim() ||
+            !password
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "请输入账号和密码"
+            });
+        }
+
+        const user = await verifyPasswordLogin(
+            loginId.trim(),
+            password
+        );
+
+        if (!user) {
+            return res.status(401).json({
+                success: false,
+                message: "账号或密码错误，或账号不可用"
+            });
+        }
+
+        // 防止 Session Fixation
+        req.session.regenerate((error) => {
+
+            if (error) {
+                return next(error);
+            }
+
+            // Session 中只保存用户 ID
+            req.session.userId = user.id;
+
+            req.session.save((saveError) => {
+
+                if (saveError) {
+                    return next(saveError);
+                }
+
+                return res.json({
+                    success: true,
+                    message: "登录成功",
+
+                    user: {
+                        id: user.id,
+                        ...user.profile,
+                        roles: user.roles
+                    }
+                });
+            });
+        });
+
+    } catch (error) {
+        next(error);
+    }
+}
+
+/**
+ * GET /api/auth/me
+ */
+export async function getMe(req, res, next) {
+
+    try {
+
+        const user = await getCurrentUser(
+            req.session.userId
+        );
+
+        if (!user) {
+            return res.status(401).json({
+                success: false,
+                message: "登录状态已失效"
+            });
+        }
+
+        return res.json({
+            success: true,
+
+            user: {
+                id: user.id,
+                ...user.profile,
+                roles: user.roles
+            }
+        });
+
+    } catch (error) {
+        next(error);
+    }
+}
+
+/**
+ * POST /api/auth/logout
+ */
+export function logout(req, res, next) {
+
+    req.session.destroy((error) => {
+
+        if (error) {
+            return next(error);
+        }
+
+        res.clearCookie("e_train.sid", {
+            httpOnly: true,
+            secure: process.env.NODE_ENV === "production",
+            sameSite: "lax"
+        });
+
+        return res.json({
+            success: true,
+            message: "已退出登录"
+        });
+    });
+}
+```
+
+### **4.&#x20;**`middleware/authenticate.js`
+
+```
+import { getCurrentUser } from "../services/authService.js";
+
+export async function authenticate(req, res, next) {
+
+    try {
+
+        const userId = req.session?.userId;
+
+        if (!userId) {
+            return res.status(401).json({
+                success: false,
+                message: "请先登录"
+            });
+        }
+
+        const user = await getCurrentUser(userId);
+
+        if (!user) {
+
+            req.session.destroy(() => {});
+
+            return res.status(401).json({
+                success: false,
+                message: "账号不存在或已停用"
+            });
+        }
+
+        req.user = user;
+
+        next();
+
+    } catch (error) {
+        next(error);
+    }
+}
+```
+
+这里有一个重要区别：
+
+`authenticate` 只检查登录状态和账号状态，不检查 IP 地区。
+
+地区限制只在登录入口执行，这样符合我们之前确定的要求。
+
+### **5.&#x20;**`middleware/loginRateLimit.js`
+
+```
+import rateLimit from "express-rate-limit";
+
+export const loginRateLimit = rateLimit({
+
+    windowMs: 15 * 60 * 1000,
+
+    limit: 10,
+
+    standardHeaders: "draft-8",
+
+    legacyHeaders: false,
+
+    message: {
+        success: false,
+        message: "登录尝试过于频繁，请稍后再试"
+    }
+});
+```
+
+这里先采用每个 IP 15 分钟最多 10 次登录尝试。正式部署后还应增加基于账号的失败次数限制，防止攻击者轮流使用不同 IP 尝试同一个账号。
+
+## **五、注册认证路由**
+
+### `routes/authRoutes.js`
+
+```
+import express from "express";
+
+import {
+    passwordLogin,
+    getMe,
+    logout
+} from "../controllers/authController.js";
+
+import { authenticate } from "../middleware/authenticate.js";
+import { loginRateLimit } from "../middleware/loginRateLimit.js";
+
+// 后续接入之前确定的省份限制中间件
+import { checkLoginRegion } from "../middleware/checkLoginRegion.js";
+
+const router = express.Router();
+
+// 账号密码登录
+router.post(
+    "/password",
+    loginRateLimit,
+    checkLoginRegion,
+    passwordLogin
+);
+
+// 获取当前登录用户
+router.get(
+    "/me",
+    authenticate,
+    getMe
+);
+
+// 退出登录
+router.post(
+    "/logout",
+    authenticate,
+    logout
+);
+
+export default router;
+```
+
+### `app.js`
+
+```
+import express from "express";
+import sessionMiddleware from "./config/session.js";
+```
+
+由于前面 `session.js` 导出的是命名导出，正确写法是：
+
+```
+import express from "express";
+import { sessionMiddleware } from "./config/session.js";
+
+import authRoutes from "./routes/authRoutes.js";
+
+const app = express();
+
+// 仅当请求经过可信 Nginx 代理时使用
+app.set("trust proxy", 1);
+
+app.use(express.json({
+    limit: "20kb"
+}));
+
+// 必须在认证路由之前加载 Session
+app.use(sessionMiddleware);
+
+// 认证接口
+app.use("/api/auth", authRoutes);
+
+// 404
+app.use((req, res) => {
+    res.status(404).json({
+        success: false,
+        message: "接口不存在"
+    });
+});
+
+// 统一错误处理
+app.use((error, req, res, next) => {
+
+    console.error(error);
+
+    if (res.headersSent) {
+        return next(error);
+    }
+
+    res.status(500).json({
+        success: false,
+        message: "服务器内部错误"
+    });
+});
+
+export default app;
+```
+
+### `server.js`
+
+```
+import "dotenv/config";
+
+import app from "./app.js";
+
+const PORT = process.env.PORT || 5183;
+const HOST = process.env.HOST || "0.0.0.0";
+
+app.listen(PORT, HOST, () => {
+    console.log(`Auth API running at ${HOST}:${PORT}`);
+});
+```
+
+注意：上面先完成了服务骨架。`checkLoginRegion.js` 和 `userRepository.js` 还需要根据你的真实数据库字段接好，不能直接把目前的骨架当成已经可以登录的完整服务。
+
+## **六、React-JS 前端实现**
+
+我建议前端不要保存密码，也不要把 Session ID 手动存到 Zustand 或 localStorage。
+
+浏览器会自动携带 HttpOnly Cookie。
+
+### **1. 安装依赖**
+
+```
+pnpm add axios
+```
+
+### **2.&#x20;**`src/api/request.js`
+
+```
+import axios from "axios";
+
+const request = axios.create({
+
+    baseURL: import.meta.env.VITE_API_BASE_URL || "/api",
+
+    withCredentials: true,
+
+    timeout: 15000,
+
+    headers: {
+        "Content-Type": "application/json"
+    }
+});
+
+export default request;
+```
+
+### **3.&#x20;**`src/api/auth.js`
+
+```
+import request from "./request";
+
+// 账号密码登录
+export function passwordLogin(data) {
+    return request.post("/auth/password", data);
+}
+
+// 获取当前用户
+export function getCurrentUser() {
+    return request.get("/auth/me");
+}
+
+// 退出登录
+export function logout() {
+    return request.post("/auth/logout");
+}
+```
+
+### **4.&#x20;**`src/pages/Login.jsx`
+
+先做一个不依赖 React Router 的登录组件，方便你直接放进现有项目。
+
+```
+
+import { useState } from "react";
+import { passwordLogin } from "../api/auth";
+
+export default function Login({ onLoginSuccess }) {
+
+    const [loginId, setLoginId] = useState("");
+    const [password, setPassword] = useState("");
+
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState("");
+
+    async function handleSubmit(e) {
+
+        e.preventDefault();
+
+        if (!loginId.trim() || !password) {
+            setError("请输入账号和密码");
+            return;
+        }
+
+        try {
+
+            setLoading(true);
+            setError("");
+
+            const response = await passwordLogin({
+                loginId: loginId.trim(),
+                password
+            });
+
+            if (response.data.success) {
+
+                // 将用户基本信息交给上层应用
+                onLoginSuccess?.(response.data.user);
+
+            }
+
+        } catch (err) {
+
+            const message =
+                err.response?.data?.message ||
+                "登录失败，请稍后重试";
+
+            setError(message);
+
+        } finally {
+
+            setLoading(false);
+
+        }
+    }
+
+    return (
+        <div className="login-page">
+
+            <form
+                className="login-form"
+                onSubmit={handleSubmit}
+            >
+
+                <h2>培训管理系统</h2>
+
+                <div>
+                    <label>员工编号 / 用户名</label>
+
+                    <input
+                        type="text"
+                        value={loginId}
+                        onChange={(e) =>
+                            setLoginId(e.target.value)
+                        }
+                        autoComplete="username"
+                        placeholder="请输入账号"
+                        disabled={loading}
+                    />
+                </div>
+
+                <div>
+                    <label>登录密码</label>
+
+                    <input
+                        type="password"
+                        value={password}
+                        onChange={(e) =>
+                            setPassword(e.target.value)
+                        }
+                        autoComplete="current-password"
+                        placeholder="请输入密码"
+                        disabled={loading}
+                    />
+                </div>
+
+                {error && (
+                    <div className="login-error">
+                        {error}
+                    </div>
+                )}
+
+                <button
+                    type="submit"
+                    disabled={loading}
+                >
+                    {loading ? "正在登录..." : "登 录"}
+                </button>
+
+            </form>
+
+        </div>
+    );
+}
+
+```
+
+这里的 `onLoginSuccess` 由你的主应用接管，可以在登录成功后更新 Zustand 用户状态并跳转到首页。
+
+### **5. 网站刷新后恢复登录**
+
+这是 Session 方案非常重要的一步。
+
+用户登录成功后，刷新网页不能要求重新登录。
+
+应用初始化时调用：
+
+```
+import { useEffect, useState } from "react";
+import { getCurrentUser } from "./api/auth";
+
+function App() {
+
+    const [user, setUser] = useState(null);
+    const [checking, setChecking] = useState(true);
+
+    useEffect(() => {
+
+        getCurrentUser()
+            .then(res => {
+                setUser(res.data.user);
+            })
+            .catch(() => {
+                setUser(null);
+            })
+            .finally(() => {
+                setChecking(false);
+            });
+
+    }, []);
+
+    if (checking) {
+        return <div>正在检查登录状态...</div>;
+    }
+
+    if (!user) {
+        return (
+            <Login onLoginSuccess={setUser} />
+        );
+    }
+
+    return (
+        <div>
+            欢迎，{user.displayName}
+
+            {/* 这里放你原来的管理系统 */}
+        </div>
+    );
+}
+
+export default App;
+```
+
+后面可以把这部分封装成 Zustand Store 或统一的 AuthProvider，不需要每个页面自己检查 Session。
+
+## **七、部署时需要注意的配置**
+
+你之前使用阿里云 + Nginx 部署，我建议 React 和 Express 尽量使用同一个域名：
+
+```
+https://admin.atc1215.cn/
+       │
+       ├── /          → React 静态文件
+       │
+       └── /api/      → Express :5183
+```
+
+这样不需要额外配置跨域 Cookie，部署也简单很多。
+
+如果前后端使用不同源，需要额外配置精确的 CORS `origin`、`credentials: true`，并配合 CSRF 防护，不能使用 `origin: "*"`。
+
+另外，有两处实现细节需要调整：
+
+1. 退出登录接口不必强制经过 `authenticate`，这样即使 Session 已经失效，也可以清理 Cookie。
+2. 所有修改数据的请求都应有 CSRF 防护，不能仅依赖 `SameSite`。
+
+## **八、接下来最重要的是你的 User 表结构**
+
+目前我们已经把认证架构和主要代码文件设计出来了，但还差最后一步：把认证服务真正接入你现有的 User Model。
+
+我不想擅自给你增加 `employeeNo`、`username`、`passwordHash`、`isActive` 等字段，因为你的实际 Prisma Schema 可能使用了不同命名。
+
+**请把你目前正在使用的 Prisma Schema 中 User 模型贴给我。**
+
+如果方便，也一起提供：
+
+- User 模型。
+- 用户角色或权限关联模型。
+- 目前密码字段（如果已经存在）。
+
+你可以直接粘贴代码：
+
+
+
+下一步
+
+**完成真实数据库字段映射**
+
+
+
+拿到 Schema 后，我会直接给你：
+
+1. 完整的 `userRepository.js`，支持员工编号或用户名查询。
+2. 完整的 Argon2id 密码验证与密码初始化方案。
+3. PostgreSQL Session 表及连接配置。
+4. 可直接运行的 Express 登录接口。
+5. 对应的 React 登录及 Zustand 用户状态管理。
+
+这样我们就能从架构设计进入真正可以复制运行的代码阶段。

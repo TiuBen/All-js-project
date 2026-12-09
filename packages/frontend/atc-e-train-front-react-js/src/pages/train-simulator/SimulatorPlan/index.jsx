@@ -1,18 +1,18 @@
-// src/pages/train-simulator/SimulatorSchedule/index.jsx - 模拟机培训安排
-// 布局：左侧 SchduleCalendar（月历主视图）+ 右栏 SchduleStatus（数据统计占位）
-// 交互：点击日历某天 → 弹出 ScheduleDialog（原生 <dialog>），
+// src/pages/train-simulator/SimulatorPlan/index.jsx - 模拟机培训计划
+// 布局：左侧 PlanCalendar（月历主视图）+ 右栏 PlanStatus（数据统计占位）
+// 交互：点击日历某天 → 弹出 PlanDialog（原生 <dialog>），
 //   在 Dialog 里勾选练习/教员/参训人员（checkbox）或拖拽添加（两种方式等效），
 //   当日安排虚线区自动构成「MM月DD日 XX1 XX2 N名教员带培 YY1 YY2 YY3 N名参训人员」文本
 // 数据获取集中在这里：
-//   员工 → userStore（PG user 表，is_instructor 区分教员/参训人员）
+//   员工 → userStore（PG user 表，is_instructor 区分教员栏；学员列展示全部人员，教员也可参训）
 //   练习 → simulatorCategoryStore（题库目录树里的 CUSTOM 自建节点）
-//   安排记录 → 本地内存 state（{ 'YYYY-MM-DD': 安排草稿 }），后续接排班表时替换为接口读写
+//   安排记录 → 本地内存 state（{ 'YYYY-MM-DD': 安排草稿 }），后续接 simulator-plan 系列表时替换为接口读写
 import { useEffect, useMemo, useState } from 'react';
 import useUserStore from '../../../store/userStore';
 import useSimulatorCategoryStore from '../../../store/simulatorCategoryStore';
-import SchduleStatus from './SchduleStatus';
-import SchduleCalendar from './SchduleCalendar';
-import ScheduleDialog from './ScheduleDialog';
+import PlanStatus from './PlanStatus';
+import PlanCalendar from './PlanCalendar';
+import PlanDialog from './PlanDialog';
 
 // 递归收集目录树里的自建节点（tree_type=CUSTOM）作为可安排的练习列表
 function collectExercises(nodes, acc = []) {
@@ -26,7 +26,7 @@ function collectExercises(nodes, acc = []) {
 // 一天的安排草稿：选中的练习 + 教员 + 参训人员（checkbox 勾选与拖拽都改这里）
 const emptyDraft = () => ({ exercises: [], instructorIds: [], traineeIds: [] });
 
-export default function SimulatorSchedule() {
+export default function SimulatorPlan() {
   const { users, loadUsers } = useUserStore();
   const { tree, loadCategories } = useSimulatorCategoryStore();
   // 安排记录：日期 → 草稿 { exercises: [{id,name}], instructorIds: [], traineeIds: [] }
@@ -41,9 +41,9 @@ export default function SimulatorSchedule() {
   }, []);
 
   const exercises = useMemo(() => collectExercises(tree), [tree]);
-  // 教员/参训人员按 user.is_instructor 划分（同一人只出现在一栏）
+  // 教员栏按 user.is_instructor 划分；学员列不筛教员 —— 教员也可以被安排参训（一人可出现在两栏）
   const instructors = useMemo(() => users.filter((u) => u.is_instructor), [users]);
-  const trainees = useMemo(() => users.filter((u) => !u.is_instructor), [users]);
+  const trainees = users;
 
   // ---- Dialog 对某天草稿的增删（checkbox 勾选与拖拽共用，乐观更新内存态）----
   const updateDay = (date, updater) =>
@@ -87,7 +87,7 @@ export default function SimulatorSchedule() {
     <div className="flex gap-2 h-full min-h-0">
       {/* 左侧：月历主视图，点击日期弹 Dialog */}
       <section className="flex-1 min-w-0 card p-0 overflow-hidden flex flex-col">
-        <SchduleCalendar
+        <PlanCalendar
           schedules={schedules}
           onDayClick={(date) => setDialogDate(date)}
           className="flex-1 min-h-0 p-3"
@@ -95,10 +95,10 @@ export default function SimulatorSchedule() {
       </section>
 
       {/* 右栏：数据统计（占位） */}
-      <SchduleStatus schedules={schedules} exercises={exercises} users={users} className="w-56 shrink-0" />
+      <PlanStatus schedules={schedules} exercises={exercises} users={users} className="w-56 shrink-0" />
 
       {/* 当日安排 Dialog：练习/教员/参训数据与勾选回调全部由 index 提供 */}
-      <ScheduleDialog
+      <PlanDialog
         open={!!dialogDate}
         date={dialogDate}
         exercises={exercises}

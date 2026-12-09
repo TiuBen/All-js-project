@@ -9,11 +9,21 @@
 import { create } from 'zustand';
 
 // 分组构建函数与模式按钮配置沿用共用的 trainTree
-export { buildTree, TREE_MODES, DEFAULT_YEARS } from './trainTree';
+export { buildTree, TREE_MODES, DEFAULT_YEARS, buildRecordTree } from './trainTree';
+
+// mock 培训记录（带培/受训页树与内容的临时数据源，后续接 simulator-exam 表时替换为接口数据）
+// instructor/student = 'CURRENT' 代表「当前登录用户」：带培页取 instructor='CURRENT' 的记录，
+// 受训页取 student='CURRENT' 的记录，无论登录的是谁都能看到自己的部分
+export const MOCK_TRAIN_RECORDS = [
+  { id: 't1', date: '2026-11-25', exercise: '起落航线练习', student: '刘国莲', instructor: 'CURRENT' },
+  { id: 't2', date: '2026-11-26', exercise: '低能见度运行', student: '蒋露裕', instructor: 'CURRENT' },
+  { id: 't3', date: '2026-11-27', exercise: '特殊机场进近', student: '王强', instructor: 'CURRENT' },
+  { id: 't4', date: '2026-11-25', exercise: '跑道侵入防控', student: 'CURRENT', instructor: '张教员' },
+  { id: 't5', date: '2026-11-26', exercise: '相似航班号处置', student: 'CURRENT', instructor: '张教员' },
+  { id: 't6', date: '2026-11-28', exercise: '模拟机复训', student: 'CURRENT', instructor: '李教员' },
+];
 
 const useTrainSimulatorStore = create((set) => ({
-  mode: 'ym-user', // 树分组模式（按时间/按姓名）
-  setMode: (mode) => set({ mode }),
   selectedId: null, // 当前选中的树节点 id
   select: (selectedId) => set({ selectedId }),
 

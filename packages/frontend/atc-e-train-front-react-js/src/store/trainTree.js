@@ -10,7 +10,7 @@
 //   节点 id 约定：练习说明 ex-<id>；用户 u-<uuid>（不含 -y-）；年/月组节点其余
 // - labelOverrides：组名覆盖 { [nodeId]: label }，「修改组名」右键操作写入
 //   （年/月骨架是固定数据，改名不能改源数据，只在构建时覆盖显示）
-import { CalendarDays, FileText, UserRound } from 'lucide-react';
+import { CalendarDays, UserRound } from 'lucide-react';
 
 // 年份默认都有这两年；月份骨架 1-12
 export const DEFAULT_YEARS = [2025, 2026];
@@ -26,10 +26,11 @@ const mapGender = (g) => (g === '女' ? 'female' : 'male');
 
 // 员工节点：TreeViewer 对带 gender 的节点渲染成男女小头像；教员资格显示在行尾
 // 名下有练习说明时，练习说明作为用户节点下的叶子
+// 节点不传 icon，统一用 TreeViewer 的层级图标（一级 FolderTree / 二级 Folder|FolderOpen / 三级 FileText）
 const userNode = (u, exercises = []) => {
   const exNodes = exercises
     .filter((e) => e.userId === u.id)
-    .map((e) => ({ id: `ex-${e.id}`, label: e.title, icon: FileText }));
+    .map((e) => ({ id: `ex-${e.id}`, label: e.title }));
   return {
     id: `u-${u.id}`,
     label: u.name,
@@ -45,6 +46,43 @@ function applyOverrides(nodes, overrides) {
     const next = overrides[n.id] ? { ...n, label: overrides[n.id] } : n;
     return n.children ? { ...next, children: applyOverrides(n.children, overrides) } : next;
   });
+}
+
+// ===== 培训记录树（带培/受训页用）=====
+// 年 → 月 → 培训（叶子是培训条目，不是用户名字；只显示有记录的年/月，不铺 12 个月空骨架）
+// records: [{ id, date: 'YYYY-MM-DD', exercise, ... }]，叶子节点 data 携带原始记录
+export function buildRecordTree(records) {
+  const byYearMonth = new Map();
+  records.forEach((r) => {
+    const [y, m] = r.date.split('-').map(Number);
+    const yk = `rec-y-${y}`;
+    const mk = `${yk}-m-${m}`;
+    if (!byYearMonth.has(yk)) {
+      byYearMonth.set(yk, { id: yk, label: `${y} 年`, children: new Map() });
+    }
+    const yNode = byYearMonth.get(yk);
+    if (!yNode.children.has(mk)) {
+      yNode.children.set(mk, {
+        id: mk,
+        label: `${m} 月`,
+        meta: null, // 下面统计后回填
+        children: [],
+      });
+    }
+    yNode.children.get(mk).children.push({
+      id: `rec-${r.id}`,
+      label: r.exercise,
+      meta: r.date.slice(5), // MM-DD
+      data: r,
+    });
+  });
+  return [...byYearMonth.values()].map((y) => ({
+    ...y,
+    children: [...y.children.values()].map((m) => ({
+      ...m,
+      meta: String(m.children.length),
+    })),
+  }));
 }
 
 // ===== 组树 =====
@@ -67,12 +105,11 @@ export function buildTree(users, mode, exercises = [], labelOverrides = {}) {
           children: MONTHS.map((m) => ({
             id: `u-${u.id}-y-${y}-m-${m}`,
             label: `${m} 月`,
-            icon: CalendarDays,
           })),
         })),
         ...exercises
           .filter((e) => e.userId === u.id)
-          .map((e) => ({ id: `ex-${e.id}`, label: e.title, icon: FileText })),
+          .map((e) => ({ id: `ex-${e.id}`, label: e.title })),
       ],
     }));
   } else {
@@ -83,7 +120,6 @@ export function buildTree(users, mode, exercises = [], labelOverrides = {}) {
       children: MONTHS.map((m) => ({
         id: `y-${y}-m-${m}`,
         label: `${m} 月`,
-        icon: CalendarDays,
         meta: String(sorted.length),
         children: sorted.map((u) => userNode(u, exercises)),
       })),

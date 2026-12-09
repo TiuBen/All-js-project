@@ -6,8 +6,6 @@ import { create } from 'zustand';
 export { buildTree, TREE_MODES, DEFAULT_YEARS } from './trainTree';
 
 const useTrainTheoryStore = create((set) => ({
-  mode: 'ym-user', // 树分组模式（按时间/按姓名）
-  setMode: (mode) => set({ mode }),
   selectedId: null, // 当前选中的树节点 id
   select: (selectedId) => set({ selectedId }),
 }));
