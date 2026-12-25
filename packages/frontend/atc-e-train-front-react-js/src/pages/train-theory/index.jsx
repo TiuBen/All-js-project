@@ -4,24 +4,35 @@
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Database, PenLine, ClipboardCheck, MonitorPlay } from "lucide-react";
 import Tabs from "../../components/Tabs";
+import usePermission from "../../permissions/usePermission";
 
+// permission = 该页签所需权限标识（数组表示任一命中即可；无权限的页签不展示）
 const TABS = [
-    { key: "database", label: "题库", icon: Database },
-    { key: "editor", label: "出题", icon: PenLine },
-    { key: "marking", label: "阅卷", icon: ClipboardCheck },
-    { key: "exam", label: "在线考试", icon: MonitorPlay },
+    { key: "database", label: "题库", icon: Database, permission: "theory.question.view" },
+    {
+        key: "editor",
+        label: "出题",
+        icon: PenLine,
+        permission: ["theory.question.create", "theory.question.update"],
+    },
+    { key: "marking", label: "阅卷", icon: ClipboardCheck, permission: "theory.paper.view" },
+    { key: "exam", label: "在线考试", icon: MonitorPlay, permission: "theory.paper.view" },
 ];
 
 export default function TrainTheory() {
     const nav = useNavigate();
     const { pathname } = useLocation();
+    const { hasPermission, hasAnyPermission } = usePermission();
+    const tabs = TABS.filter((t) =>
+        Array.isArray(t.permission) ? hasAnyPermission(t.permission) : hasPermission(t.permission)
+    );
 
     // 从 URL 反推当前页签（/theory/database → database）
-    const active = TABS.find((t) => pathname.endsWith(`/${t.key}`))?.key || TABS[0].key;
+    const active = tabs.find((t) => pathname.endsWith(`/${t.key}`))?.key || tabs[0]?.key;
 
     return (
         <div className="h-full min-h-0 card p-0 overflow-hidden flex flex-col">
-            <Tabs tabs={TABS} activeKey={active} onChange={(key) => nav(`/theory/${key}`)} className="h-full">
+            <Tabs tabs={tabs} activeKey={active} onChange={(key) => nav(`/theory/${key}`)} className="h-full">
                 <Outlet />
             </Tabs>
         </div>

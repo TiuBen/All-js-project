@@ -1,27 +1,13 @@
-// v6-e-train/routes/router.js - 路由总入口（仅路由声明，无业务逻辑）
+// v6-e-train/routes/router.js - 路由总入口（按业务域合并为 5 个域文件，仅路由声明，无业务逻辑）
+// 域文件各自 export 一个 mount(router) 函数，负责把自己的子路由挂到 /api 下
 const express = require("express");
 const router = express.Router();
 
-const task = require("./taskRoute");
-const message = require("./messageRoute");
-const dict = require("./dictRoute");
-const user = require("./userRoute");
-const auth = require("./authRoute");
-const eventLog = require("./eventLogRoute");
-const theoryCategory = require("./theoryCategoryRoute");
-const theoryDb = require("./theoryDbRoute");
-const simulatorCategory = require("./simulatorCategoryRoute");
-const simulatorDb = require("./simulatorDbRoute");
-
-router.use("/tasks", task);
-router.use("/messages", message);
-router.use("/dict", dict);
-router.use("/users", user);
-router.use("/auth", auth);
-router.use("/event-logs", eventLog);
-router.use("/theory-categories", theoryCategory);
-router.use("/theory-dbs", theoryDb);
-router.use("/simulator-categories", simulatorCategory);
-router.use("/simulator-dbs", simulatorDb);
+require("./auth")(router); // /api/auth（登录 / 当前用户 / 退出）
+require("./rolePermission")(router); // /api/role-permissions（角色权限管理，仅超级管理员）
+require("./eventMessage")(router); // /api/event-logs（事件时间线）
+require("./user")(router); // /api/users（用户 CRUD）
+require("./simulator")(router); // /api/simulator-categories + /api/simulator-dbs
+require("./theory")(router); // /api/theory-categories + /api/theory-dbs
 
 module.exports = router;

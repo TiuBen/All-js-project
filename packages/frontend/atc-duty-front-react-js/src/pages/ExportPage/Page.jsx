@@ -14,10 +14,8 @@ const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB 限制
 function uploadDutyExcel(file, extraData) {
     const formData = new FormData();
 
-    // 1. 将文件放入 FormData 中，key 必须与后端接收的字段名一致（例如 'file'）
-    formData.append("file", file);
-
-    // 2. 将 store 中的额外属性（如 username 等）追加到 FormData 中
+    // 1. 先追加普通字段（year/month 等）！multer 按 multipart 字段到达顺序处理，
+    //    如果 file 排在前面，后端处理 file 时 req.body 还没解析出 year/month
     if (extraData) {
         Object.entries(extraData).forEach(([key, value]) => {
             if (value !== undefined && value !== null) {
@@ -25,6 +23,9 @@ function uploadDutyExcel(file, extraData) {
             }
         });
     }
+
+    // 2. 最后再放文件，key 必须与后端接收的字段名一致（'file'）
+    formData.append("file", file);
 
     // 3. 发起 POST 请求
     // 注意：使用 FormData 时，千万不要手动设置 Content-Type: multipart/form-data

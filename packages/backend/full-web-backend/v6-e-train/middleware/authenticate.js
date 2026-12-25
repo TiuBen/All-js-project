@@ -1,6 +1,8 @@
 // v6-e-train/middleware/authenticate.js - 登录态校验中间件
 // 只检查登录状态和账号状态，不检查 IP 地区（地区限制只在登录入口执行，见 howto.md）
+// 校验通过后把「用户行 + 当前角色权限数组」挂到 req.user，后续权限中间件直接读 req.user.permissions
 const authService = require("../services/authService");
+const permissionService = require("../services/permissionService");
 
 async function authenticate(req, res, next) {
     try {
@@ -15,7 +17,9 @@ async function authenticate(req, res, next) {
             return res.status(401).json({ success: false, message: "账号不存在或已停用" });
         }
 
-        req.user = user; // 后续中间件/控制器可直接用 req.user
+        // 按角色解析权限（RBAC：User.role → role-permission.permissions）
+        const permissions = await permissionService.getPermissionsForRole(user.role);
+        req.user = { ...user, permissions }; // 后续中间件/控制器可直接用 req.user
         next();
     } catch (err) {
         next(err);

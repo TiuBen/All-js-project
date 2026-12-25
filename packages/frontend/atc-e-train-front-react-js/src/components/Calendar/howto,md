@@ -1,0 +1,224 @@
+我看完了你上传的 `Calendar/index.jsx`。我理解你想做的不是简单地给现有组件增加几个 `renderToolbar`、`renderCell` 之类的参数，而是把 Calendar 改造成一个**内部结构固定、默认内容完整、同时支持局部定制的复合组件**。
+
+我建议保留现有日历的业务能力，不要为了组件化而把原有逻辑拆散。
+
+新的内部 DOM 结构应该是：
+
+```plaintext
+Calendar
+│
+├── toolbar
+│   ├── toolbar-buttons
+│   └── toolbar-title
+│
+├── content
+│   ├── content-cells
+│   │   └── content-cell
+│   │       ├── cell-title
+│   │       └── cell-content
+│   │
+│   └── （星期标题等必要结构）
+│
+└── （日期选择器）
+```
+
+这里有几个重要原则：
+
+1. `toolbar`、`content` 等是 Calendar 默认就会渲染的内部结构，不需要使用者传入。
+2. 每个结构都有固定的 CSS class，方便外部 CSS 定制。
+3. 默认的按钮、标题、日期和事件展示仍然由 Calendar 自己负责。
+4. 需要定制时，可以替换局部子组件，不必重写整个 Calendar。
+5. 保留 `mini/full`、`month/week/day`、日期选择、事件、右键菜单等现有功能。
+
+### **关于定制方式**
+
+我建议采用 React Compound Components（复合组件）模式。
+
+例如，默认情况下：
+
+```javascript
+<Calendar />
+```
+
+直接渲染完整日历，不需要传入任何内部元素。
+
+如果某个页面需要修改工具栏按钮，则可以这样：
+
+```javascript
+<Calendar>
+  <Calendar.ToolbarButtons>
+    {/* 自定义按钮 */}
+  </Calendar.ToolbarButtons>
+</Calendar>
+```
+
+没有覆盖的部分继续使用默认实现，不需要重新实现其他部分。
+
+内部提供以下子组件：
+
+```javascript
+Calendar.Toolbar
+Calendar.ToolbarButtons
+Calendar.ToolbarTitle
+Calendar.Content
+Calendar.ContentCells
+Calendar.ContentCell
+Calendar.CellTitle
+Calendar.CellContent
+```
+
+### **关于 Zustand Store**
+
+这里我建议区分两种状态：
+
+| 状态                  | 管理方式              |
+| ------------------- | ----------------- |
+| 当前显示月份              | Calendar Store    |
+| 当前选中日期              | Calendar Store    |
+| 当前视图 month/week/day | Calendar Store    |
+| 日期选择器是否打开           | Calendar 内部 state |
+| 日期选择器浏览的月份          | Calendar 内部 state |
+| 页面业务事件 events       | 页面或业务 Store       |
+| 日期点击、右键回调           | Calendar 对外接口     |
+
+这样页面和 Calendar 可以订阅同一个 Zustand Store，而不需要在页面和组件之间反复传递一堆状态。
+
+不过，我目前看到的项目文件里没有 Calendar 专属 Store 的定义，所以不会擅自假设你已经有某个 Store，也不会把它和其他业务 Store 混在一起。
+
+**我建议下一步直接按照这个架构重写&#x20;**`Calendar/index.jsx`**：**
+
+- 保留现有所有日期计算和交互功能。
+- 默认渲染完整 DOM。
+- 使用 Compound Components 实现局部替换。
+- 所有指定结构使用独立 CSS class，而不是依赖 Tailwind 类名进行外部定制。
+- 支持受控和非受控模式，兼容 Zustand。
+- 不修改其他页面，也不修改现有调用代码。
+
+这样先把 Calendar 本身的 API 和结构定下来，再统一迁移项目中的使用页面。
+
+
+我更推荐：Headless Core + Compound Components + Zustand Store + CSS Slots。
+
+核心思想是：Calendar 负责日期计算、状态和交互；内部结构负责默认展示；外部页面只需要覆盖自己想修改的部分。
+
+但我想调整一下之前的设计：不建议把每一个 DOM 都做成必须由用户传入的 React 子组件。那样会让组件 API 变得很复杂。
+
+更优雅的方式是：默认结构始终存在，允许局部覆盖，而不是让调用者负责组装整个日历。
+1. 我推荐的组件结构
+Calendar
+│
+├── Toolbar
+│   ├── ToolbarButtons
+│   └── ToolbarTitle
+│
+├── Content
+│   ├── Weekdays
+│   └── ContentCells
+│       └── ContentCell
+│           ├── CellTitle
+│           └── CellContent
+│
+└── DatePicker
+
+
+这里我建议使用带命名空间的 CSS class，避免和项目其他组件冲突。
+组件	CSS class
+Toolbar	calendar__toolbar
+ToolbarButtons	calendar__toolbar-buttons
+ToolbarTitle	calendar__toolbar-title
+Content	calendar__content
+Weekdays	calendar__weekdays
+ContentCells	calendar__content-cells
+ContentCell	calendar__content-cell
+CellTitle	calendar__cell-title
+CellContent	calendar__cell-content
+这样可以直接在项目 CSS 中统一修改日历样式。
+2. 默认组件和定制组件分离
+我建议采用默认组件注册机制。
+
+例如内部默认实现：
+const defaultSlots = {
+    Toolbar: DefaultToolbar,
+    ToolbarButtons: DefaultToolbarButtons,
+    ToolbarTitle: DefaultToolbarTitle,
+
+    Content: DefaultContent,
+    ContentCells: DefaultContentCells,
+    ContentCell: DefaultContentCell,
+
+    CellTitle: DefaultCellTitle,
+    CellContent: DefaultCellContent,
+};
+
+
+Calendar 默认使用这些组件。
+
+当外部需要定制时，只覆盖某个 Slot，其余组件不变。
+
+例如：
+<Calendar>
+    <Calendar.ToolbarButtons>
+        <MyToolbarButtons />
+    </Calendar.ToolbarButtons>
+</Calendar>
+
+
+这里不是要求页面提供所有内部元素，而是只允许按需覆盖。
+
+有一个细节：ContentCell、CellTitle 和 CellContent 涉及日期数据和事件数据，因此自定义组件应该通过 Calendar Context 获取数据，而不是要求页面重复传递一堆 props。
+
+
+
+我建议创建独立的 calendarStore.js：
+import { create } from "zustand";
+import dayjs from "dayjs";
+
+const useCalendarStore = create((set) => ({
+    viewMonth: dayjs().startOf("month"),
+    selected: dayjs(),
+    view: "month",
+
+    setViewMonth: (date) =>
+        set({ viewMonth: date.startOf("month") }),
+
+    setSelected: (date) =>
+        set({ selected: date }),
+
+    setView: (view) =>
+        set({ view }),
+}));
+
+export default useCalendarStore;
+
+
+Calendar 内部直接使用这个 Store 
+进一步做成可注入的 Store 实例，而不是所有日历页面共用一个全局 Store。
+
+这样以后你在其他页面放置第二套独立日历，也不会和 Workbench 相互影响。
+
+Store 最好采用 Provider + 独立实例
+我推荐这种写法：
+// WorkbenchPage.jsx
+
+const [calendarStore] = useState(() => createCalendarStore());
+
+return (
+    <Calendar.Provider store={calendarStore}>
+        <WorkbenchContent />
+    </Calendar.Provider>
+);
+
+
+WorkbenchContent 和所有 Calendar 子实例都可以使用同一个 Store：
+const view = useCalendarStore((s) => s.view);
+const setView = useCalendarStore((s) => s.setView);
+
+
+Calendar 自己也通过 Context 读取 Store。
+
+这样有几个好处：
+- Calendar 可以独立使用，不依赖 Workbench。
+- 多个 Calendar 可以共享同一个 Store。
+- 不同页面可以拥有不同的 Store。
+- 页面不需要把 month、selected、view 等逐个传给 Calendar。
+- 仍然可以保留外部受控模式，方便兼容已有代码。

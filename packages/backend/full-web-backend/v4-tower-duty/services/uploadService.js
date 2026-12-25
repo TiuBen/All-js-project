@@ -68,53 +68,24 @@ const storage = multer.diskStorage({
         cb(null, UPLOAD_DIR);
     },
     filename: (req, file, cb) => {
-        // 从请求体中获取 year 和 month
-        const { year, month } = req.body;
-
-        // if (!year || !month) {
-        //     // 兜底：如果没传年月，就用原始文件名
-        //     console.warn("未提供 year/month 参数，使用原始文件名:", file.originalname);
-        //     return cb(null, file.originalname);
-        // }
-
-        // // 获取原始扩展名（.xls / .xlsx / .xlsm）
-        // const ext = path.extname(file.originalname);
-        // // 强制命名为 year-month.ext
-        // const filename = `${year}-${month}${ext}`;
-
-        // console.log("上传文件保存为:", filename);
-        // cb(null, filename);
-
-        if (!year || !month) {
-            return cb(new Error("必须提供 year 和 month"));
-        }
-        // 获取扩展名
+        // 注意：multer 按 multipart 字段到达顺序处理。前端若先 append file 再 append
+        // year/month，处理到 file 时 req.body 还是空的，所以这里绝不能依赖 req.body。
+        // 命名只做扩展名校验 + 临时名，"year-month.ext" 的正式命名统一放到
+        // controller 里做（那时 req.body 已解析完整）。
         const ext = path.extname(file.originalname).toLowerCase();
-        // 只允许 Excel
         const allowedExt = [".xls", ".xlsx", ".xlsm"];
         if (!allowedExt.includes(ext)) {
             return cb(new Error("只允许上传 .xls、.xlsx、.xlsm 文件"));
         }
-        const baseName = `${year}-${month}`;
-        // 删除同一个 year-month 下可能存在的其他扩展名
-        for (const oldExt of allowedExt) {
-            const oldFile = path.join(UPLOAD_DIR, `${baseName}${oldExt}`);
-            if (fs.existsSync(oldFile)) {
-                fs.unlinkSync(oldFile);
-                console.log("删除旧文件:", oldFile);
-            }
-        }
-        // 最终文件名仍然保留当前上传文件的扩展名
-        const filename = `${baseName}${ext}`;
-        console.log("上传文件保存为:", filename);
-        cb(null, filename);
+        // 临时名加时间戳，避免并发上传同名文件互相覆盖
+        cb(null, `tmp-${Date.now()}${ext}`);
     },
 });
 
 const upload = multer({
     storage,
     limits: {
-        fileSize: 8 * 1024 * 1024, // 限制10MB
+        fileSize: 8 * 1024 * 1024, // 限制8MB（前端限5MB，在后端限制之内）
     },
 });
 

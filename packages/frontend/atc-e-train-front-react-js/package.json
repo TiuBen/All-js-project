@@ -6,8 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "dev:vite": "vite",
-    "build": "vite build",
+    "dev:vite": "vite --mode dev",
+    "build": "vite build --mode production",
     "preview": "vite preview"
   },
   "dependencies": {

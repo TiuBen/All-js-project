@@ -1,69 +1,81 @@
-// v6-e-train/services/simulatorDbService.js - 模拟机练习内容库业务逻辑（PG e_train）
-// simulator-db：挂在目录节点（simulator-category）下的练习内容记录，按条存储并记录创建人
-// 与 simulator-category 的关联：category_id 外键（目录删除时级联删除练习内容）
+// v6-e-train/services/simulatorDbService.js - 模拟机练习内容业务逻辑（PG e_train）
+// 新模型：练习内容就是 simulator-exercise 里 node_type='EXERCISE' 节点自身的 data 字段，
+// 不再有独立的 simulator-db 表 —— 这里的 CRUD 都是对练习节点的 data 读写
+// 「删除」= 清空内容（data 置 NULL，节点保留，表单还原空白）
 
 const pool = require("../config/pg");
-const { getCategory } = require("./simulatorCategoryService");
+
+// 行 → 旧响应形态（category_id = 节点的 parent_id，兼容前端字段命名）
+// data.exerciseNo 永远等于节点 name（练习编号即树节点名，不信任 data 里存的旧值）
+function toLegacyRow(r) {
+    const { name, ...rest } = r;
+    let data = rest.data;
+    if (name && data && typeof data === "object" && !Array.isArray(data)) {
+        data = { ...data, exerciseNo: name };
+    }
+    return { ...rest, data, category_id: rest.parent_id };
+}
 
 // ---------- 查询（Read）----------
-// 按目录查练习内容记录（新→旧排序）；不传 category_id 时查全部
+// 传 category_id（练习节点 id）→ 返回该练习内容（数组包一条）；不传 → 全部练习节点（新→旧）
 async function listDb(categoryId) {
     if (categoryId) {
         const { rows } = await pool.query(
-            'SELECT * FROM "simulator-db" WHERE "category_id" = $1 ORDER BY "created_at" DESC',
+            `SELECT "id", "name", "parent_id", "data", "creater_id", "created_at", "updated_at"
+            FROM "simulator-exercise" WHERE "id" = $1 AND "node_type" = 'EXERCISE'`,
             [categoryId]
         );
-        return rows;
+        return rows.map(toLegacyRow);
     }
-    const { rows } = await pool.query('SELECT * FROM "simulator-db" ORDER BY "created_at" DESC');
-    return rows;
+    const { rows } = await pool.query(
+        `SELECT "id", "name", "parent_id", "data", "creater_id", "created_at", "updated_at"
+        FROM "simulator-exercise" WHERE "node_type" = 'EXERCISE' ORDER BY "updated_at" DESC`
+    );
+    return rows.map(toLegacyRow);
 }
 
 // 按 id 查单条
 async function getDb(id) {
-    const { rows } = await pool.query('SELECT * FROM "simulator-db" WHERE "id" = $1', [id]);
-    return rows[0] || null;
-}
-
-// ---------- 新增（Create）----------
-// category_id 必须是已存在的目录；data 必须是对象；creater_id 必须是已存在的用户
-async function createDb({ category_id, data, creater_id }) {
-    if (!category_id) throw new Error("缺少目录 id");
-    if (data === undefined || data === null || typeof data !== "object" || Array.isArray(data)) {
-        throw new Error("data 必须是对象");
-    }
-    if (!creater_id) throw new Error("无法确定创建人，请先登录");
-
-    const category = await getCategory(category_id);
-    if (!category) throw new Error("目录不存在");
-
-    const { rows: users } = await pool.query('SELECT 1 FROM "user" WHERE "id" = $1', [creater_id]);
-    if (!users.length) throw new Error("创建人用户不存在");
-
     const { rows } = await pool.query(
-        'INSERT INTO "simulator-db" ("category_id", "data", "creater_id") VALUES ($1, $2, $3) RETURNING *',
-        [category_id, data, creater_id]
+        `SELECT "id", "name", "parent_id", "data", "creater_id", "created_at", "updated_at"
+        FROM "simulator-exercise" WHERE "id" = $1 AND "node_type" = 'EXERCISE'`,
+        [id]
     );
-    return rows[0];
+    return rows[0] ? toLegacyRow(rows[0]) : null;
 }
 
 // ---------- 更新（Update）----------
-// 只更新 data（目录关联与创建人不可变）
+// 更新练习节点内容（data 必须是对象，允许 null = 清空）
 async function updateDb(id, data) {
-    if (data === undefined || data === null || typeof data !== "object" || Array.isArray(data)) {
+    if (data !== null && (data === undefined || typeof data !== "object" || Array.isArray(data))) {
         throw new Error("data 必须是对象");
     }
-    const { rows } = await pool.query(
-        'UPDATE "simulator-db" SET "data" = $1, "updated_at" = CURRENT_TIMESTAMP WHERE "id" = $2 RETURNING *',
-        [data, id]
+    const { rows: curRows } = await pool.query(
+        `SELECT "name" FROM "simulator-exercise" WHERE "id" = $1 AND "node_type" = 'EXERCISE'`,
+        [id]
     );
-    return rows[0] || null;
+    if (!curRows.length) return null;
+    // 保存时练习编号同步为节点 name：data.exerciseNo 有值就用它改名，否则沿用节点原 name
+    const rawNo = data && typeof data.exerciseNo === "string" ? data.exerciseNo.trim() : "";
+    const nodeName = rawNo || curRows[0].name;
+    const payload = data === null ? null : { ...data, exerciseNo: nodeName };
+    const { rows } = await pool.query(
+        `UPDATE "simulator-exercise" SET "name" = $1, "data" = $2, "updated_at" = CURRENT_TIMESTAMP
+        WHERE "id" = $3 AND "node_type" = 'EXERCISE' RETURNING "id", "name", "parent_id", "data", "creater_id", "updated_at"`,
+        [nodeName, payload, id]
+    );
+    return rows[0] ? toLegacyRow(rows[0]) : null;
 }
 
 // ---------- 删除（Delete）----------
+// 清空练习内容（data 置 NULL，节点保留）
 async function removeDb(id) {
-    const { rowCount } = await pool.query('DELETE FROM "simulator-db" WHERE "id" = $1', [id]);
+    const { rowCount } = await pool.query(
+        `UPDATE "simulator-exercise" SET "data" = NULL, "updated_at" = CURRENT_TIMESTAMP
+        WHERE "id" = $1 AND "node_type" = 'EXERCISE'`,
+        [id]
+    );
     return rowCount > 0;
 }
 
-module.exports = { listDb, getDb, createDb, updateDb, removeDb };
+module.exports = { listDb, getDb, updateDb, removeDb };

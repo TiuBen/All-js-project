@@ -1,5 +1,5 @@
-// src/store/simulatorCategoryStore.js - 模拟机培训目录树（真实目录，来自 PG simulator-category 表）
-// 树结构：顶层 2025 年 / 2026 年（tree_type=YEAR 骨架）→ 12 个月（YEAR）→ 用户自建节点（CUSTOM）
+// src/store/simulatorCategoryStore.js - 模拟机练习库树（来自 PG simulator-exercise 表）
+// 树结构：顶层年份目录（FOLDER）→ 12 个月（FOLDER）→ 练习（EXERCISE 叶子，内容存节点 data 字段）
 // CRUD 走 simulatorCategoryApi，操作成功后重新拉树（树数据以后端为唯一事实源，不在前端维护副本）
 import { create } from 'zustand';
 import { simulatorCategoryApi } from '../api';
@@ -13,7 +13,7 @@ function buildNodes(nodes) {
     ...(c.children && c.children.length
       ? { meta: String(c.children.length), children: buildNodes(c.children) }
       : {}),
-    data: c, // 原始目录数据（含 tree_type / parent_id）随 onSelect 抛回，右键菜单判定用
+    data: c, // 原始节点数据（含 node_type / parent_id / data）随 onSelect 抛回，右键菜单判定用
   }));
 }
 
@@ -45,20 +45,27 @@ const useSimulatorCategoryStore = create((set, get) => ({
   },
 
   // 新建子级：挂到 targetId 名下末尾
-  async createChild(targetId, name) {
-    await simulatorCategoryApi.create({ name, parent_id: targetId });
+  // nodeType 由调用方按挂载位置决定：月份目录下新建练习传 'EXERCISE'，其余默认 FOLDER
+  async createChild(targetId, name, nodeType) {
+    const created = await simulatorCategoryApi.create({ name, parent_id: targetId, node_type: nodeType });
     await get().loadCategories();
+    return created; // 返回新建节点（含 id），调用方可自动选中
   },
 
-  // 新建同级：挂到 target 的父节点下（target 不能是年份/月份骨架）
+  // 新建同级：挂到 target 的父节点下，node_type 与 target 一致
+  // 顶层节点（parent 为空，如年份）→ parent_id 传 null 在顶层新建同级（新年份）
   async createSibling(targetId, name) {
     const { node, parent } = findWithParent(get().tree, targetId) || {};
-    if (!node || !parent) throw new Error('找不到父目录，无法新建同级');
-    await simulatorCategoryApi.create({ name, parent_id: parent.id });
+    if (!node) throw new Error('找不到节点，无法新建同级');
+    await simulatorCategoryApi.create({
+      name,
+      parent_id: parent ? parent.id : null,
+      node_type: node.node_type,
+    });
     await get().loadCategories();
   },
 
-  // 重命名（仅 CUSTOM 节点）
+  // 重命名
   async rename(id, name) {
     await simulatorCategoryApi.update(id, { name });
     await get().loadCategories();
@@ -70,7 +77,7 @@ const useSimulatorCategoryStore = create((set, get) => ({
     await get().loadCategories();
   },
 
-  // 删除（叶子 CUSTOM 节点）
+  // 删除（仅叶子节点，后端强校验）
   async remove(id) {
     await simulatorCategoryApi.remove(id);
     // 删的是当前选中节点 → 清掉选中，避免右侧面板挂着已删除的目录

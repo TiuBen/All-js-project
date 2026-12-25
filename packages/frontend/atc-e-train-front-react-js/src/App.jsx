@@ -1,14 +1,14 @@
 // src/App.jsx - 路由总入口：登录守卫 + 后台布局 + 业务页面
 // 启动时 GET /api/auth/me 检查 Session Cookie（howto.md 第五节）：
 //   已登录 → 进入管理系统；未登录 → 登录页；检查中 → 全屏加载
+// 页面级权限：ProtectedRoute 按权限标识 / 角色守卫，无权限展示 403 提示（后端 API 同样校验）
 import { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import AdminLayout from './layouts/AdminLayout';
 import Login from './pages/login';
 import useUserStore from './store/userStore';
+import ProtectedRoute from './components/ProtectedRoute';
 import WorkbenchPage from './pages/workbench/WorkbenchPage';
-import SimulatorForm from './pages/SimulatorForm';
-import TheoryForm from './pages/TheoryForm';
 import TrainSimulator from './pages/train-simulator';
 import TrainTheory from './pages/train-theory';
 import TrainDatabase from './pages/train-database';
@@ -20,10 +20,10 @@ import TheoryExerciseDatabase from './pages/train-theory/TheoryExerciseDatabase'
 import TheoryExerciseEditor from './pages/train-theory/TheoryExerciseEditor';
 import TheoryExamTeacher from './pages/train-theory/TheoryExamTeacher';
 import TheoryExamStudent from './pages/train-theory/TheoryExamStudent';
-import TaskDetail from './pages/TaskDetail';
-import ScorePage from './pages/ScorePage';
-import TrainingItemsPage from './pages/TrainingItemsPage';
-import Profile from './pages/Profile';
+import Profile from './pages/profile';
+import PermissionTabs from './pages/profile/PermissionTabs';
+import RolePermissionSetting from './pages/profile/RolePermissionSetting';
+import UserRoleSetting from './pages/profile/UserRoleSetting';
 
 export default function App() {
   const authChecked = useUserStore((s) => s.authChecked);
@@ -57,26 +57,108 @@ export default function App() {
           {/* 模拟机培训：嵌套路由驱动页签，index 重定向到第一个页签 */}
           <Route path="/simulator" element={<TrainSimulator />}>
             <Route index element={<Navigate to="database" replace />} />
-            <Route path="database" element={<SimulatorExerciseDatabase />} />
-            <Route path="plan" element={<SimulatorPlan />} />
-            <Route path="mentoring" element={<SimulatorExamTeacher />} />
-            <Route path="training" element={<SimulatorExamStudent />} />
+            <Route
+              path="database"
+              element={
+                <ProtectedRoute permission="simulator.question.view">
+                  <SimulatorExerciseDatabase />
+                </ProtectedRoute>
+              }
+            />
+            {/* 带选中节点 id（练习 id）的题库地址，刷新/分享可直接打开对应练习 */}
+            <Route
+              path="database/:exerciseId"
+              element={
+                <ProtectedRoute permission="simulator.question.view">
+                  <SimulatorExerciseDatabase />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="plan"
+              element={
+                <ProtectedRoute permission={["simulator.plan.view_all", "simulator.plan.view_own"]}>
+                  <SimulatorPlan />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="instructor"
+              element={
+                <ProtectedRoute
+                  permission={["simulator.instructor_record.view_assigned", "simulator.instructor_record.view_all"]}
+                >
+                  <SimulatorExamTeacher />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="trainee"
+              element={
+                <ProtectedRoute permission="simulator.student_record.view_own">
+                  <SimulatorExamStudent />
+                </ProtectedRoute>
+              }
+            />
           </Route>
           {/* 理论培训：同上 */}
           <Route path="/theory" element={<TrainTheory />}>
             <Route index element={<Navigate to="database" replace />} />
-            <Route path="database" element={<TheoryExerciseDatabase />} />
-            <Route path="editor" element={<TheoryExerciseEditor />} />
-            <Route path="marking" element={<TheoryExamTeacher />} />
-            <Route path="exam" element={<TheoryExamStudent />} />
+            <Route
+              path="database"
+              element={
+                <ProtectedRoute permission="theory.question.view">
+                  <TheoryExerciseDatabase />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="editor"
+              element={
+                <ProtectedRoute permission={["theory.question.create", "theory.question.update"]}>
+                  <TheoryExerciseEditor />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="marking"
+              element={
+                <ProtectedRoute permission="theory.paper.view">
+                  <TheoryExamTeacher />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="exam"
+              element={
+                <ProtectedRoute permission="theory.paper.view">
+                  <TheoryExamStudent />
+                </ProtectedRoute>
+              }
+            />
           </Route>
-          <Route path="/simulator-form" element={<SimulatorForm />} />
-          <Route path="/theory-form" element={<TheoryForm />} />
-          <Route path="/tasks/:id" element={<TaskDetail />} />
-          <Route path="/tasks/:id/score" element={<ScorePage />} />
-          <Route path="/training-items" element={<TrainingItemsPage />} />
-          <Route path="/library" element={<TrainDatabase />} />
+          <Route
+            path="/library"
+            element={
+              <ProtectedRoute permission="library.view">
+                <TrainDatabase />
+              </ProtectedRoute>
+            }
+          />
           <Route path="/profile" element={<Profile />} />
+          {/* 权限管理：仅超级管理员；嵌套路由驱动页签（/permissions/role、/permissions/user） */}
+          <Route
+            path="/permissions"
+            element={
+              <ProtectedRoute role="ADMIN">
+                <PermissionTabs />
+              </ProtectedRoute>
+            }
+          >
+            <Route index element={<Navigate to="role" replace />} />
+            <Route path="role" element={<RolePermissionSetting />} />
+            <Route path="user" element={<UserRoleSetting />} />
+          </Route>
           <Route path="*" element={<Navigate to="/workbench" replace />} />
         </Route>
       </Routes>

@@ -18,7 +18,9 @@ const TYPE_TRAINEE = "text/trainee";
 export default function PlanDialog({
     open,
     date, // 'YYYY-MM-DD'
-    exercises, // [{ id, name }] 练习列表（题库目录树自建节点）
+    isNew = false, // true = 新建培训任务（空白草稿）；false = 展示/编辑某条已保存任务
+    readOnly = false, // true = 历史日期只读：可查看，禁用勾选/拖拽/清空/保存
+    exercises, // [{ id, name, path }] 练习列表（练习库树 EXERCISE 节点，path = 层级路径「2026 年 / 12 月 / FX-xxx」，created_at 反序）
     instructors, // [{ id, name }] 教员列表（user.is_instructor）
     trainees, // [{ id, name }] 参训人员列表（非教员员工）
     draft, // 当天安排草稿 { exercises: [{id,name}], instructorIds: [], traineeIds: [] }
@@ -29,6 +31,7 @@ export default function PlanDialog({
     onAddInstructor, // (userId) => void
     onAddTrainee, // (userId) => void
     onClear, // () => void  清空当天草稿
+    onComplete, // () => void  「完成」→ 覆盖保存到后端（先清当天旧计划再新建）
     onClose,
 }) {
     const dialogRef = useRef(null);
@@ -89,6 +92,7 @@ export default function PlanDialog({
     const handleDrop = (e) => {
         e.preventDefault();
         setDropActive(false);
+        if (readOnly) return;
         const exId = e.dataTransfer.getData(TYPE_EXERCISE);
         if (exId) {
             const ex = exercises.find((x) => x.id === exId);
@@ -124,11 +128,12 @@ export default function PlanDialog({
         : "带培（未选参训人员）";
     const hasAnything = exNames.length > 0 || instructorNames.length > 0 || traineeNames.length > 0;
 
-    // checkbox 行通用样式：选中高亮浅蓝底
+    // checkbox 行通用样式：选中高亮浅蓝底（只读态不显示手型光标）
     const rowCls = (picked) =>
-        "flex items-center gap-1.5 px-1.5 py-1 rounded text-xs cursor-pointer transition-colors " +
+        "flex items-center gap-1.5 px-1.5 py-1 rounded text-xs transition-colors " +
+        (readOnly ? "" : "cursor-pointer ") +
         (picked ? "bg-blue-50 text-blue-700" : "text-gray-700 hover:bg-gray-50");
-    const boxCls = "shrink-0 w-3.5 h-3.5 accent-blue-600 cursor-pointer";
+    const boxCls = "shrink-0 w-3.5 h-3.5 accent-blue-600 " + (readOnly ? "" : "cursor-pointer");
 
     return (
         <dialog
@@ -140,9 +145,20 @@ export default function PlanDialog({
                 <div className="flex items-center justify-between px-5 py-3 border-b border-gray-100">
                     <div>
                         <h3 className="text-base font-semibold text-gray-800">
-                            {d ? `${d.month() + 1} 月 ${d.date()} 日` : ""} 培训安排
+                            {d ? `${d.month() + 1} 月 ${d.date()} 日` : ""} {isNew ? "新建培训任务" : "培训任务"}
+                            {readOnly && (
+                                <span className="ml-2 align-middle inline-block px-1.5 py-0.5 text-[10px] font-normal text-gray-500 bg-gray-100 rounded">
+                                    仅查看
+                                </span>
+                            )}
                         </h3>
-                        <p className="text-xs text-gray-400 mt-0.5">勾选或拖拽练习、教员、参训人员，当日安排自动生成</p>
+                        <p className="text-xs text-gray-400 mt-0.5">
+                            {readOnly
+                                ? "历史日期仅可查看，不能修改"
+                                : isNew
+                                  ? "勾选或拖拽练习、教员、参训人员，保存为当天新增的培训任务"
+                                  : "当前任务的练习、教员与参训人员；修改后点「完成」保存"}
+                        </p>
                     </div>
                     <button
                         onClick={onClose}
@@ -178,16 +194,23 @@ export default function PlanDialog({
                                 return (
                                     <label
                                         key={ex.id}
-                                        draggable
-                                        onDragStart={(e) => e.dataTransfer.setData(TYPE_EXERCISE, ex.id)}
-                                        title="勾选，或拖到中间的当日安排"
-                                        className={rowCls(picked) + " cursor-grab active:cursor-grabbing"}
+                                        draggable={!readOnly}
+                                        onDragStart={(e) => {
+                                            if (readOnly) return;
+                                            e.dataTransfer.setData(TYPE_EXERCISE, ex.id);
+                                        }}
+                                        title={readOnly ? `${ex.path || ex.name}` : `${ex.path || ex.name}`}
+                                        className={
+                                            rowCls(picked) +
+                                            (readOnly ? " cursor-default" : " cursor-grab active:cursor-grabbing")
+                                        }
                                     >
                                         <input
                                             type="checkbox"
                                             checked={picked}
-                                            onChange={() => onToggleExercise && onToggleExercise(ex)}
-                                            className={boxCls}
+                                            disabled={readOnly}
+                                            onChange={() => !readOnly && onToggleExercise && onToggleExercise(ex)}
+                                            className={boxCls + (readOnly ? " cursor-default" : "")}
                                         />
                                         <span className="truncate">{ex.name}</span>
                                     </label>
@@ -200,7 +223,7 @@ export default function PlanDialog({
                     <div className="flex flex-col min-h-0 py-3">
                         <div className="px-4 pb-2 flex items-center justify-between">
                             <span className="text-xs font-semibold text-gray-400">当日安排</span>
-                            {hasAnything && (
+                            {hasAnything && !readOnly && (
                                 <button
                                     onClick={onClear}
                                     title="清空当天安排"
@@ -214,6 +237,7 @@ export default function PlanDialog({
                         <div className="flex-1 min-h-0 px-3 pb-3">
                             <div
                                 onDragOver={(e) => {
+                                    if (readOnly) return;
                                     e.preventDefault();
                                     if (!dropActive) setDropActive(true);
                                 }}
@@ -221,7 +245,7 @@ export default function PlanDialog({
                                 onDrop={handleDrop}
                                 className={
                                     "h-full rounded-lg border-2 border-dashed p-3 text-sm leading-7 transition-colors overflow-y-auto " +
-                                    (dropActive
+                                    (dropActive && !readOnly
                                         ? "border-blue-400 bg-blue-50/60 text-gray-800"
                                         : "border-gray-200 text-gray-800")
                                 }
@@ -279,16 +303,23 @@ export default function PlanDialog({
                                     return (
                                         <label
                                             key={u.id}
-                                            draggable
-                                            onDragStart={(e) => e.dataTransfer.setData(TYPE_INSTRUCTOR, u.id)}
-                                            title="勾选，或拖到中间的当日安排"
-                                            className={rowCls(picked) + " cursor-grab active:cursor-grabbing"}
+                                            draggable={!readOnly}
+                                            onDragStart={(e) => {
+                                                if (readOnly) return;
+                                                e.dataTransfer.setData(TYPE_INSTRUCTOR, u.id);
+                                            }}
+                                            title={readOnly ? u.name : "勾选，或拖到中间的当日安排"}
+                                            className={
+                                                rowCls(picked) +
+                                                (readOnly ? " cursor-default" : " cursor-grab active:cursor-grabbing")
+                                            }
                                         >
                                             <input
                                                 type="checkbox"
                                                 checked={picked}
-                                                onChange={() => onToggleInstructor && onToggleInstructor(u.id)}
-                                                className={boxCls}
+                                                disabled={readOnly}
+                                                onChange={() => !readOnly && onToggleInstructor && onToggleInstructor(u.id)}
+                                                className={boxCls + (readOnly ? " cursor-default" : "")}
                                             />
                                             <span className="truncate">{u.name}</span>
                                         </label>
@@ -319,16 +350,23 @@ export default function PlanDialog({
                                     return (
                                         <label
                                             key={u.id}
-                                            draggable
-                                            onDragStart={(e) => e.dataTransfer.setData(TYPE_TRAINEE, u.id)}
-                                            title="勾选，或拖到中间的当日安排"
-                                            className={rowCls(picked) + " cursor-grab active:cursor-grabbing"}
+                                            draggable={!readOnly}
+                                            onDragStart={(e) => {
+                                                if (readOnly) return;
+                                                e.dataTransfer.setData(TYPE_TRAINEE, u.id);
+                                            }}
+                                            title={readOnly ? u.name : "勾选，或拖到中间的当日安排"}
+                                            className={
+                                                rowCls(picked) +
+                                                (readOnly ? " cursor-default" : " cursor-grab active:cursor-grabbing")
+                                            }
                                         >
                                             <input
                                                 type="checkbox"
                                                 checked={picked}
-                                                onChange={() => onToggleTrainee && onToggleTrainee(u.id)}
-                                                className={boxCls}
+                                                disabled={readOnly}
+                                                onChange={() => !readOnly && onToggleTrainee && onToggleTrainee(u.id)}
+                                                className={boxCls + (readOnly ? " cursor-default" : "")}
                                             />
                                             <span className="truncate">{u.name}</span>
                                         </label>
@@ -340,14 +378,40 @@ export default function PlanDialog({
                     </div>
                 </div>
 
-                {/* ---------- 底部：完成 ---------- */}
-                <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-gray-100">
-                    <button
-                        onClick={onClose}
-                        className="px-4 py-1.5 text-sm rounded-md bg-gray-800 text-white hover:bg-gray-700 transition-colors"
-                    >
-                        完成
-                    </button>
+                {/* ---------- 底部：完成（覆盖保存到后端） ---------- */}
+                <div className="flex items-center justify-between px-5 py-3 border-t border-gray-100">
+                    <p className="text-[11px] text-gray-300">
+                        {readOnly
+                            ? "历史日期仅可查看，不能修改"
+                            : isNew
+                              ? "点「完成」在当天新增培训计划（不影响已有任务，每份练习一条计划）"
+                              : "点「完成」保存对该任务的修改（仅替换此任务，每份练习一条计划）"}
+                    </p>
+                    <div className="flex items-center gap-2">
+                        {!readOnly && (
+                            <button
+                                onClick={onClose}
+                                className="px-3 py-1.5 text-sm rounded-md border border-gray-200 text-gray-500 hover:bg-gray-50 transition-colors"
+                            >
+                                取消
+                            </button>
+                        )}
+                        {readOnly ? (
+                            <button
+                                onClick={onClose}
+                                className="px-4 py-1.5 text-sm rounded-md bg-gray-800 text-white hover:bg-gray-700 transition-colors"
+                            >
+                                关闭
+                            </button>
+                        ) : (
+                            <button
+                                onClick={onComplete}
+                                className="px-4 py-1.5 text-sm rounded-md bg-gray-800 text-white hover:bg-gray-700 transition-colors"
+                            >
+                                完成
+                            </button>
+                        )}
+                    </div>
                 </div>
             </div>
         </dialog>

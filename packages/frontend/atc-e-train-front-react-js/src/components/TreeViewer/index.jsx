@@ -84,14 +84,36 @@ export default function TreeViewer({
   className = '',
 }) {
   const nodes = nodesProp || data || [];
+  // 展开状态：默认全部折叠，用户逐级点击展开（不随数据刷新重置，
+  // 数据重建时节点 id 相同则保持原展开状态）
   const [expanded, setExpanded] = useState({});
   // 右键菜单状态：{ x, y, node }；node 为右键所在行（同时会把该行置为选中）
   const [ctxMenu, setCtxMenu] = useState(null);
 
-  // 节点集合变化（切换分组模式会整棵重建）时，默认展开第一层
+  // 选中节点来自外部（如 URL 直达练习）时，自动展开它的所有祖先目录让它可见
+  // 只依赖 selectedId：用户手动折叠祖先不会被重新撑开，数据刷新也不会覆盖手动展开状态
   useEffect(() => {
-    setExpanded(Object.fromEntries(nodes.map((n) => [n.id, true])));
-  }, [nodes]);
+    if (selectedId === undefined || selectedId === null) return;
+    setExpanded((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      const walk = (list) => {
+        for (const n of list) {
+          if (n.id === selectedId) return true;
+          if (n.children && walk(n.children)) {
+            if (!next[n.id]) {
+              next[n.id] = true;
+              changed = true;
+            }
+            return true;
+          }
+        }
+        return false;
+      };
+      walk(nodes);
+      return changed ? next : prev;
+    });
+  }, [selectedId]);
 
   // 菜单打开时：点击任意处 / 再次右键 / Escape 关闭
   useEffect(() => {
@@ -197,13 +219,19 @@ export default function TreeViewer({
     return (
       <div key={node.id}>
         <div
-          onClick={() => (hasChildren ? toggle(node.id) : onSelect && onSelect(node))}
+          // 点击即选中（有子级的同时展开/折叠，右侧内容跟着切到该节点）
+          onClick={() => {
+            onSelect && onSelect(node);
+            if (hasChildren) toggle(node.id);
+          }}
           onContextMenu={(e) => openCtxMenu(e, node)}
           className={
             'flex items-center gap-1.5 h-7 pr-2 cursor-pointer select-none text-sm transition-colors ' +
             (selected
               ? 'bg-primary/10 text-primary font-medium'
-              : 'text-gray-700 hover:bg-gray-100')
+              : node.muted
+                ? 'text-gray-300 hover:bg-gray-100 hover:text-gray-400' // muted：置灰（如未参与的培训）
+                : 'text-gray-700 hover:bg-gray-100')
           }
           style={{ paddingLeft: 8 + depth * 16 }}
           title={node.label}

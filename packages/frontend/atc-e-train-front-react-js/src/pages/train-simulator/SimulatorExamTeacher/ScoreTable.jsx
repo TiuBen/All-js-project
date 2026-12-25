@@ -7,15 +7,17 @@
 //     填 0~满分，未评为「—」）
 //   底部：考核记录 / 考官签名 / 教员签名 点击展开输入 + 右侧自动保存状态
 // 数据存本地 state（scores/recordText/signatures），改动后 800ms 防抖自动保存，
-// 接 simulator-exam 表时把 persist() 换成 PUT 接口即可
+// PUT /api/simulator-instructor/evaluation 落库到 simulator-record.instructor_evaluation
+// （全部项已评分 → 后端把 status 推进到 COMPLETED，学员侧自评随之解锁）
 // 学员视角的只读展示见 SimulatorExamStudent/TeacherScoreCards.jsx（横向卡片条）
 import { useEffect, useMemo, useRef, useState } from 'react';
 import tableDef from './scoring.json';
+import { simulatorInstructorApi } from '../../../api';
 
 // 一项是否已评分：填了数字就算（0 也是有效得分）
 export const isScored = (v) => v !== '' && v !== undefined && v !== null && !Number.isNaN(Number(v));
 
-export default function ScoreTable({ record, className = '' }) {
+export default function ScoreTable({ record, onSaved, className = '' }) {
   // 得分制：{ [项编号]: 得分 }；初始取记录里已存的（接口化后从后端来）
   const [scores, setScores] = useState(record.scores || {});
   const [recordText, setRecordText] = useState(record.recordText || '');
@@ -33,16 +35,30 @@ export default function ScoreTable({ record, className = '' }) {
   const scoredCount = allItems.filter((it) => isScored(scores[it.no])).length;
   const totalScore = allItems.reduce((s, it) => s + (Number(scores[it.no]) || 0), 0);
 
-  // 改动后防抖自动保存（接口待接入，先占位）
+  // 改动后防抖自动保存：PUT /api/simulator-instructor/evaluation（instructor_evaluation 落库）
   useEffect(() => {
     if (!dirty.current) return undefined;
     setSaveState({ status: 'saving' });
     const t = setTimeout(() => {
-      // TODO: 接 simulator-exam 表后改为 PUT { scores, recordText, signatures }
-      dirty.current = false;
-      setSaveState({ status: 'saved', at: new Date() });
+      simulatorInstructorApi
+        .saveEvaluation(record.id, {
+          scores,
+          recordText,
+          signatures,
+          allScored: scoredCount >= allItems.length, // 全部项已评分 → 后端推进到 COMPLETED
+        })
+        .then(() => {
+          dirty.current = false;
+          setSaveState({ status: 'saved', at: new Date() });
+          onSaved && onSaved(); // 通知父组件刷新树（状态/评分回读）
+        })
+        .catch((err) => {
+          dirty.current = false; // 失败后下次改动可重试
+          setSaveState({ status: 'error', message: err.message || '未知错误' });
+        });
     }, 800);
     return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scores, recordText, signatures]);
 
   const markDirty = () => {
@@ -261,18 +277,22 @@ export default function ScoreTable({ record, className = '' }) {
           <span
             className={
               'text-xs ' +
-              (saveState.status === 'saved'
-                ? 'text-emerald-500'
-                : saveState.status === 'saving'
-                  ? 'text-gray-400'
-                  : 'text-emerald-500/70')
+              (saveState.status === 'error'
+                ? 'text-red-500'
+                : saveState.status === 'saved'
+                  ? 'text-emerald-500'
+                  : saveState.status === 'saving'
+                    ? 'text-gray-400'
+                    : 'text-emerald-500/70')
             }
           >
             {saveState.status === 'saving'
               ? '保存中…'
-              : saveState.status === 'saved'
-                ? `已自动保存 ${saveState.at.toLocaleTimeString('zh-CN', { hour12: false })}`
-                : '自动保存已开启'}
+              : saveState.status === 'error'
+                ? `保存失败：${saveState.message}（修改后自动重试）`
+                : saveState.status === 'saved'
+                  ? `已自动保存 ${saveState.at.toLocaleTimeString('zh-CN', { hour12: false })}`
+                  : '自动保存已开启'}
           </span>
         </div>
       </div>

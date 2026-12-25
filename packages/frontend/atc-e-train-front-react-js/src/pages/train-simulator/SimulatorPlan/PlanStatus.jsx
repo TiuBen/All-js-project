@@ -1,5 +1,5 @@
-// src/pages/train-simulator/SimulatorPlan/PlanStatus.jsx - 培训安排数据统计（占位）
-// 简单统计卡：从 schedules（内存态安排记录）实时算出，后续接口化时逻辑不变
+// src/pages/train-simulator/SimulatorPlan/PlanStatus.jsx - 培训计划数据统计（占位）
+// 简单统计卡：从 plans（后端 simulator-plan 列表）实时算出
 import { useMemo } from 'react';
 
 const StatItem = ({ num, label }) => (
@@ -9,18 +9,16 @@ const StatItem = ({ num, label }) => (
   </div>
 );
 
-export default function PlanStatus({ schedules = {}, exercises = [], users = [], className = '' }) {
+export default function PlanStatus({ plans = [], exercises = [], users = [], className = '' }) {
   const stats = useMemo(() => {
-    const drafts = Object.values(schedules).filter((d) => d);
+    const list = plans || [];
     return {
       exerciseCount: exercises.length, // 可安排练习数
       userCount: users.length, // 员工总数
-      dayCount: drafts.filter(
-        (d) => (d.exercises || []).length || (d.instructorIds || []).length || (d.traineeIds || []).length
-      ).length, // 已安排天数（草稿非空）
-      traineeCount: new Set(drafts.flatMap((d) => d.traineeIds || [])).size, // 已排参训人员（去重）
+      dayCount: new Set(list.map((p) => p.start_date).filter(Boolean)).size, // 已安排天数（有计划的日期去重）
+      traineeCount: new Set(list.flatMap((p) => p.students || [])).size, // 已排参训人员（去重）
     };
-  }, [schedules, exercises, users]);
+  }, [plans, exercises, users]);
 
   return (
     <aside className={'card p-4 flex flex-col ' + className}>

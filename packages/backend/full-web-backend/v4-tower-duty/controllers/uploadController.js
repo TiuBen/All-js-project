@@ -6,7 +6,7 @@ const path = require("path"); // 补上path
 // 异步文件工具，避免同步阻塞
 const fsAsync = fs.promises;
 
-uploadFile = [
+const uploadFile = [
     upload.single("file"),
     async (req, res, next) => {
         try {
@@ -25,9 +25,24 @@ uploadFile = [
 
             const UPLOAD_DIR = path.join(__dirname, "../public/ExcelDutyFiles");
             // 统一命名规则：year-month.后缀，和check接口匹配
-            const ext = path.extname(req.file.originalname);
+            // （multer storage 只落了临时名，正式命名统一在这里做，不依赖字段顺序）
+            const ext = path.extname(req.file.originalname).toLowerCase();
             const targetFileName = `${year}-${month}${ext}`;
             const targetPath = path.join(UPLOAD_DIR, targetFileName);
+
+            if (!fs.existsSync(UPLOAD_DIR)) {
+                await fsAsync.mkdir(UPLOAD_DIR, { recursive: true });
+            }
+
+            // 删除同一年月下其他扩展名的旧文件，保证 check 接口查到的唯一
+            for (const oldExt of [".xls", ".xlsx", ".xlsm"]) {
+                const oldFile = path.join(UPLOAD_DIR, `${year}-${month}${oldExt}`);
+                if (oldFile !== targetPath) {
+                    try {
+                        await fsAsync.unlink(oldFile);
+                    } catch {}
+                }
+            }
 
             // 移动文件到标准命名
             await fsAsync.rename(req.file.path, targetPath);
@@ -42,7 +57,7 @@ uploadFile = [
     },
 ];
 
-checkExcelExists = async (req, res, next) => {
+const checkExcelExists = async (req, res, next) => {
     try {
         const { year, month } = req.query;
         // console.info(`CheckExcelExistsController: ${year}, ${month}`);
@@ -81,7 +96,7 @@ checkExcelExists = async (req, res, next) => {
     }
 };
 
-getDutyRowsController = async (req, res, next) => {
+const getDutyRowsController = async (req, res, next) => {
     // console.log("getDutyRowsController");
 
     try {

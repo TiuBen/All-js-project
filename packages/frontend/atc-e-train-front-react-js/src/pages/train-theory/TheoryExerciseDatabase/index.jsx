@@ -9,12 +9,19 @@ import { useEffect } from 'react';
 import TreeViewer from '../../../components/TreeViewer';
 import useTheoryCategoryStore from '../../../store/theoryCategoryStore';
 import QuestionList from './QuestionList';
+import usePermission from '../../../permissions/usePermission';
 
 export default function TheoryExerciseDatabase() {
   const {
     nodes, selectedNode, select, loadCategories,
     createChild, createSibling, rename, remove, move,
   } = useTheoryCategoryStore();
+  // 目录按操作分开授权：新增=theory.question.create，改名/移动=update，删除=delete；无权限时只读浏览题库
+  const { hasPermission } = usePermission();
+  const canCreate = hasPermission('theory.question.create');
+  const canUpdate = hasPermission('theory.question.update');
+  const canDelete = hasPermission('theory.question.delete');
+  const canManage = canCreate || canUpdate || canDelete;
 
   // 挂载拉取目录树（执照题库/地方题库 → 部分 → 大类）
   useEffect(() => {
@@ -28,9 +35,18 @@ export default function TheoryExerciseDatabase() {
           data={nodes} // 目录树由 api（/theory-categories）拉取后传入
           selectedId={selectedNode?.id}
           onSelect={select}
-          contextMenu
+          contextMenu={canManage}
           // 置灰规则：执照题库只读；地方题库根仅可新建子级；其余全部可用
           permissions={(node, action) => {
+            if (!canManage) return false;
+            // 先按动作校验权限：新建类=create，删除=delete，其余=update
+            if (action === 'createChild' || action === 'createSibling') {
+              if (!canCreate) return false;
+            } else if (action === 'delete') {
+              if (!canDelete) return false;
+            } else if (!canUpdate) {
+              return false;
+            }
             const d = node.data || {};
             if (d.tree_type === 'LICENSE') return false;
             if (!d.parent_id) return action === 'createChild';

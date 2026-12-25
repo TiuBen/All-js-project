@@ -1,0 +1,93 @@
+# 全局：启动时检查登录态
+GET api/auth/me
+
+# 全局：登录（loginId=用户名或员工编号）
+POST api/auth/password {"loginId":"liuguolian","password":"Test@123"}
+
+# 全局：退出登录
+POST api/auth/logout
+
+
+# workbench 工作台
+# /workbench 工作台：日历显示培训计划（查看月前后各扩一个月）
+GET api/simulator-plans?start=2026-11-01&end=2027-01-31
+
+# /workbench 工作台：我的任务统计（未完成/总计）
+GET api/users/task
+
+# simulator 模拟机
+# /simulator/database 练习库：整棵树
+GET api/simulator-categories
+
+# /simulator/database 练习库：新建节点（node_type=FOLDER 目录 / EXERCISE 练习）
+POST api/simulator-categories {"name":"FX-261205","parent_id":30,"node_type":"EXERCISE"}
+
+# /simulator/database 练习库：重命名/排序
+PUT api/simulator-categories/33 {"name":"FX-261205","sort_order":1}
+
+# /simulator/database 练习库：复制子树
+POST api/simulator-categories/33/copy
+
+# /simulator/database 练习库：删除节点（有子级被拒）
+DELETE api/simulator-categories/33
+
+# /simulator/database 练习编辑器：读练习内容
+GET api/simulator-dbs?category_id=33
+
+# /simulator/database 练习编辑器：保存练习内容
+PUT api/simulator-dbs/33 {"data":{"purpose":"...","requirements":"..."}}
+
+# /simulator/database 练习编辑器：清空练习内容
+DELETE api/simulator-dbs/33
+
+# /simulator/plan 培训计划：计划列表
+GET api/simulator-plans?start=2026-12-01&end=2026-12-31
+
+# /simulator/plan 培训计划：新建计划（后端按学员生成 record）
+POST api/simulator-plans {"date":"2026-12-20","exercises":[33],"teachers":[9],"students":[2]}
+
+# /simulator/plan 培训计划：清空当天计划
+DELETE api/simulator-plans?date=2026-12-20
+
+# /simulator/plan 培训计划：删除单份计划
+DELETE api/simulator-plans/4
+
+# /simulator/plan 培训计划：教员/学员选择列表
+GET api/users
+
+# /simulator/trainee 受训考核（学员）：受训树（含全部参训记录）
+GET api/simulator-trainee/treeview
+
+# /simulator/trainee 受训考核（学员）：选定实际教员
+POST api/simulator-trainee/instructor {"record_id":21,"instructor_id":9}
+
+# /simulator/instructor 带培考核（教员）：带培树（含已落库评分）
+GET api/simulator-instructor/treeview
+
+# /simulator/instructor 带培考核（教员）：保存评分批改（all_scored=true 推进 COMPLETED）
+PUT api/simulator-instructor/evaluation {"record_id":21,"scores":{"1.1":3,"1.2":2},"recordText":"...","signatures":{"examiner":"...","instructor":"..."},"all_scored":false}
+
+# /theory/database 理论题库：目录树
+GET api/theory-categories
+
+# /theory/database 理论题库：新建目录
+POST api/theory-categories {"name":"执照题库","parent_id":null}
+
+# /theory/database 理论题库：重命名/排序
+PUT api/theory-categories/1 {"name":"地方题库","sort_order":2}
+
+# /theory/database 理论题库：删除目录（有子级/题目被拒）
+DELETE api/theory-categories/1
+
+# /theory/database 理论题库：题目分页查询（category_id 含全部后代目录）
+GET api/theory-dbs?page=1&page_size=20&category_id=1&type=单选&keyword=跑道
+
+# /theory/database 理论题库：题目详情
+GET api/theory-dbs/1
+
+# /theory/editor /theory/marking /theory/exam：待实现，暂无接口
+
+# /library 培训资料库：暂无接口
+
+# /profile 个人信息：档案中心聚合（基本资料/培训档案/考试成绩）
+GET api/users/profile

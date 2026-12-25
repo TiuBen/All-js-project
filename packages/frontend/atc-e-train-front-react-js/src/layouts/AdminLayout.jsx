@@ -1,33 +1,60 @@
-// src/layouts/AdminLayout.jsx - 后台风格布局：左侧边栏 + 顶栏（消息铃铛 + 用户头像） + 内容区
-// 顶栏角标数量来自 taskStore.stats，侧边栏高亮当前路由；
-// 头像/铃铛下拉用零依赖实现（展开时渲染一层透明 overlay，点击任意处关闭）
+// src/layouts/AdminLayout.jsx - 后台风格布局：左侧边栏 + 顶栏（用户头像） + 内容区
+// 侧边栏高亮当前路由；头像下拉用零依赖实现（展开时渲染一层透明 overlay，点击任意处关闭）
+// （旧消息提醒铃铛/任务角标已随 tasks/messages 模块下线移除）
 import { NavLink, Outlet, Link, useNavigate } from "react-router-dom";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
     LayoutDashboard,
     CalendarDays,
     BookOpen,
     FolderOpen,
     User,
-    Bell,
     LogOut,
     UserRound,
+    ChevronDown,
+    Check,
+    ShieldCheck,
 } from "lucide-react";
-import useTaskStore from "../store/taskStore";
 import useUserStore from "../store/userStore";
-import { messageApi } from "../api";
+import usePermission from "../permissions/usePermission";
+import { ROLE_LABELS } from "../permissions/permission.constants";
+import { DEMO_ACCOUNTS } from "../config/demoAccounts";
 
+// 侧栏菜单：permission = 需要的权限标识（数组表示任一命中即可，无权限不显示）；adminOnly = 仅超级管理员可见
 const MENU = [
     { to: "/workbench", label: "工作台", Icon: LayoutDashboard },
-    { to: "/simulator", label: "模拟机培训", Icon: CalendarDays, dotKey: "todo" },
-    { to: "/theory", label: "理论培训", Icon: BookOpen },
-    { to: "/library", label: "培训资料库", Icon: FolderOpen },
+    {
+        to: "/simulator",
+        label: "模拟机培训",
+        Icon: CalendarDays,
+        permission: [
+            "simulator.question.view",
+            "simulator.plan.view_all",
+            "simulator.plan.view_own",
+            "simulator.student_record.view_own",
+            "simulator.instructor_record.view_assigned",
+        ],
+    },
+    {
+        to: "/theory",
+        label: "理论培训",
+        Icon: BookOpen,
+        permission: ["theory.question.view", "theory.paper.view"],
+    },
+    { to: "/library", label: "培训资料库", Icon: FolderOpen, permission: "library.view" },
     { to: "/profile", label: "个人信息", Icon: User },
+    { to: "/permissions", label: "权限管理", Icon: ShieldCheck, adminOnly: true },
 ];
 
 export default function AdminLayout() {
-    const stats = useTaskStore((s) => s.stats);
-
+    const { hasPermission, hasAnyPermission, isAdmin } = usePermission();
+    // 按当前账号权限过滤菜单（后端 API 同样校验，这里只是不展示无权限入口）
+    const visibleMenu = MENU.filter((m) => {
+        const okPerm =
+            !m.permission ||
+            (Array.isArray(m.permission) ? hasAnyPermission(m.permission) : hasPermission(m.permission));
+        return okPerm && (!m.adminOnly || isAdmin);
+    });
     return (
         <div className="flex h-screen overflow-hidden">
             {/* 左侧边栏 */}
@@ -36,7 +63,7 @@ export default function AdminLayout() {
                     <span className="font-bold text-primary text-base">培训/考核工作台</span>
                 </div>
                 <nav className="flex-1 py-3">
-                    {MENU.map((m) => (
+                    {visibleMenu.map((m) => (
                         <NavLink
                             key={m.to}
                             to={m.to}
@@ -49,11 +76,6 @@ export default function AdminLayout() {
                         >
                             <m.Icon size={16} />
                             <span className="flex-1">{m.label}</span>
-                            {m.dotKey && stats[m.dotKey] > 0 && (
-                                <span className="min-w-5 h-5 px-1.5 rounded-full bg-danger text-white text-xs leading-5 text-center">
-                                    {stats[m.dotKey]}
-                                </span>
-                            )}
                         </NavLink>
                     ))}
                 </nav>
@@ -68,7 +90,6 @@ export default function AdminLayout() {
                     </span>
                     <div className="flex items-center gap-4">
                         <UserMenu />
-                        <MessageBell />
                     </div>
                 </header>
                 <main className="flex-1 min-h-0 overflow-y-auto w-full mx-auto p-2">
@@ -79,73 +100,27 @@ export default function AdminLayout() {
     );
 }
 
-// ---------- 消息提醒：铃铛 + 角标 + 下拉最近消息 ----------
-function MessageBell() {
-    const stats = useTaskStore((s) => s.stats);
-    const [open, setOpen] = useState(false);
-    const [messages, setMessages] = useState([]);
-
-    useEffect(() => {
-        messageApi
-            .listMessages()
-            .then(setMessages)
-            .catch(() => {}); // 拉不到消息不影响主界面
-    }, []);
-
-    return (
-        <div className="relative">
-            <button
-                onClick={() => setOpen(!open)}
-                className="relative p-1.5 rounded-md text-gray-500 hover:text-primary hover:bg-gray-50 transition-colors"
-                title="消息提醒"
-            >
-                <Bell size={18} />
-                {stats.message > 0 && (
-                    <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-danger text-white text-[10px] leading-4 text-center">
-                        {stats.message}
-                    </span>
-                )}
-            </button>
-            {open && (
-                <>
-                    {/* 透明遮罩：点击任意处关闭下拉 */}
-                    <div className="fixed inset-0 z-20" onClick={() => setOpen(false)} />
-                    <div className="absolute right-0 top-full mt-2 w-72 bg-white rounded-lg border border-gray-100 shadow-lg z-30 overflow-hidden">
-                        <div className="px-4 py-2.5 text-xs text-gray-400 border-b border-gray-50">
-                            消息提醒
-                        </div>
-                        {messages.length === 0 ? (
-                            <div className="px-4 py-6 text-center text-xs text-gray-300">暂无消息</div>
-                        ) : (
-                            <ul className="max-h-64 overflow-y-auto">
-                                {messages.slice(0, 8).map((m) => (
-                                    <li
-                                        key={m.id}
-                                        className="px-4 py-2.5 text-sm text-gray-600 hover:bg-gray-50 transition-colors border-b border-gray-50 last:border-0"
-                                    >
-                                        <div className="truncate">{m.title}</div>
-                                        <div className="text-[11px] text-gray-300 mt-0.5">{m.created_at}</div>
-                                    </li>
-                                ))}
-                            </ul>
-                        )}
-                    </div>
-                </>
-            )}
-        </div>
-    );
-}
-
-// ---------- 用户头像：有头像图片用圆形图片，没有则显示全称胶囊 + 下拉（个人信息 / 退出登录） ----------
+// ---------- 用户菜单：右上角头像 + 演示账号快捷切换 + 个人信息 / 退出登录 ----------
+// 演示账号选中即登录：先退出当前 Session，再用目标账号密码登录，成功后整页跳到工作台
+// （整页刷新是为了清掉上一账号在各页面里缓存在内存中的数据）
 function UserMenu() {
     const navigate = useNavigate();
     const currentUser = useUserStore((s) => s.currentUser);
     const logout = useUserStore((s) => s.logout);
+    const switchAccount = useUserStore((s) => s.switchAccount);
     const [open, setOpen] = useState(false);
+    const [switching, setSwitching] = useState(false);
+    const [error, setError] = useState("");
 
     if (!currentUser) return null;
     // 头像图片约定存 profile.avatar；没有图片时退化为全称胶囊
     const avatarUrl = currentUser.profile?.avatar;
+    // 当前账号是否命中演示账号（手工登录的其它账号可能匹配不到）
+    const currentDemo = DEMO_ACCOUNTS.find(
+        (a) => a.loginId === (currentUser.username || currentUser.employee_no)
+    );
+    // 角色标签以后端 user.role 为准（权限管理页调整角色后即时生效）
+    const roleLabel = ROLE_LABELS[currentUser.role] || currentDemo?.role || "";
 
     async function handleLogout() {
         setOpen(false);
@@ -153,40 +128,112 @@ function UserMenu() {
         navigate("/login", { replace: true });
     }
 
+    async function handleSwitch(acc) {
+        if (switching) return;
+        if (currentDemo?.loginId === acc.loginId) {
+            setOpen(false);
+            return;
+        }
+        setSwitching(true);
+        setError("");
+        try {
+            await switchAccount(acc.loginId, acc.password);
+            // 整页刷新到工作台：保证新账号看到的是重新拉取的数据
+            window.location.assign("/workbench");
+        } catch (err) {
+            setError(err.message || "切换失败，请重试");
+            setSwitching(false);
+        }
+    }
+
     return (
         <div className="relative">
             <button
-                onClick={() => setOpen(!open)}
-                title={currentUser.name}
+                onClick={() => {
+                    setOpen(!open);
+                    setError("");
+                }}
+                disabled={switching}
+                title={roleLabel ? `${currentUser.name} · ${roleLabel}` : currentUser.name}
                 className={
-                    avatarUrl
-                        ? "w-8 h-8 rounded-full overflow-hidden flex items-center justify-center hover:opacity-80 transition-opacity"
-                        : "h-8 px-3 rounded-full bg-primary/10 text-primary text-sm font-semibold flex items-center hover:bg-primary/20 transition-colors"
+                    "h-8 rounded-full bg-primary/10 text-primary text-sm font-semibold flex items-center gap-1 hover:bg-primary/20 transition-colors disabled:opacity-60 " +
+                    (avatarUrl ? "pl-1 pr-2" : "px-3")
                 }
             >
                 {avatarUrl ? (
-                    <img src={avatarUrl} alt={currentUser.name} className="w-full h-full object-cover" />
+                    <img src={avatarUrl} alt={currentUser.name} className="w-6 h-6 rounded-full object-cover" />
                 ) : (
                     currentUser.name || "未登录"
                 )}
+                {/* 姓名后紧贴角色标签：切换账号时一眼看清当前登录人的权限身份 */}
+                {roleLabel && (
+                    <span className="px-1.5 py-0.5 rounded bg-primary/10 text-[11px] font-normal text-primary/80 leading-none">
+                        {roleLabel}
+                    </span>
+                )}
+                <ChevronDown
+                    size={14}
+                    className={"transition-transform " + (open ? "rotate-180" : "")}
+                />
             </button>
             {open && (
                 <>
                     <div className="fixed inset-0 z-20" onClick={() => setOpen(false)} />
-                    <div className="absolute right-0 top-full mt-2 w-44 bg-white rounded-lg border border-gray-100 shadow-lg z-30 overflow-hidden">
-                        {/* 用户信息头 */}
-                        <div className="px-4 py-3 border-b border-gray-50">
-                            <div className="text-sm font-medium text-gray-700">{currentUser.name}</div>
-                            <div className="text-xs text-gray-400 mt-0.5">
-                                {currentUser.username || currentUser.employee_no || "未设置登录账号"}
+                    <div className="absolute right-0 top-full mt-2 w-60 bg-white rounded-lg border border-gray-100 shadow-lg z-30 overflow-hidden">
+                        {/* 当前用户信息头（紧凑：只显示姓名 + 角色，不再显示登录账号） */}
+                        <div className="px-4 py-2 border-b border-gray-50">
+                            <div className="flex items-center gap-2">
+                                <span className="text-sm font-medium text-gray-700">{currentUser.name}</span>
+                                {roleLabel && (
+                                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-primary/10 text-primary">
+                                        {roleLabel}
+                                    </span>
+                                )}
                             </div>
                         </div>
-                        <ul className="py-1">
+
+                        {/* 演示账号：点击直接登录 */}
+                        <ul className="pt-1 pb-0.5">
+                            {DEMO_ACCOUNTS.map((acc) => {
+                                const isCurrent = currentDemo?.loginId === acc.loginId;
+                                return (
+                                    <li key={acc.loginId}>
+                                        <button
+                                            onClick={() => handleSwitch(acc)}
+                                            disabled={switching}
+                                            className={
+                                                "w-full flex items-center justify-between px-4 py-1.5 text-sm transition-colors disabled:opacity-50 " +
+                                                (isCurrent
+                                                    ? "bg-primary/5 text-primary"
+                                                    : "text-gray-600 hover:bg-gray-50")
+                                            }
+                                        >
+                                            <span className="flex items-center gap-2 min-w-0">
+                                                <span className="truncate">{acc.name}</span>
+                                                <span className="shrink-0 text-[11px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-500">
+                                                    {acc.role}
+                                                </span>
+                                            </span>
+                                            {isCurrent && <Check size={14} className="shrink-0" />}
+                                        </button>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                        {switching && (
+                            <div className="px-4 pb-1 text-xs text-gray-400">正在切换账号…</div>
+                        )}
+                        {error && (
+                            <div className="px-4 py-1.5 text-xs text-red-500 bg-red-50">{error}</div>
+                        )}
+
+                        {/* 其它菜单 */}
+                        <ul className="py-0.5 border-t border-gray-50">
                             <li>
                                 <Link
                                     to="/profile"
                                     onClick={() => setOpen(false)}
-                                    className="flex items-center gap-2 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50 transition-colors"
+                                    className="flex items-center gap-2 px-4 py-1.5 text-sm text-gray-600 hover:bg-gray-50 transition-colors"
                                 >
                                     <UserRound size={14} className="text-gray-400" />
                                     个人信息
@@ -195,7 +242,7 @@ function UserMenu() {
                             <li>
                                 <button
                                     onClick={handleLogout}
-                                    className="w-full flex items-center gap-2 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50 hover:text-danger transition-colors"
+                                    className="w-full flex items-center gap-2 px-4 py-1.5 text-sm text-gray-600 hover:bg-gray-50 hover:text-danger transition-colors"
                                 >
                                     <LogOut size={14} className="text-gray-400" />
                                     退出登录
