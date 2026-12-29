@@ -7,7 +7,7 @@ const countTree = (raw) => {
     let exercises = 0;
     const walk = (children) => {
         (children || []).forEach((c) => {
-            if (c.node_type === "EXERCISE") exercises += 1;
+            if (c.node_type === "FILE") exercises += 1;
             else {
                 folders += 1;
                 walk(c.children);
@@ -19,13 +19,13 @@ const countTree = (raw) => {
 };
 
 export default function PreviewNodeContent({ node, onCreateExercise }) {
-    // node 为 TreeViewer 节点：label 是显示名，data 是后端原始节点（含 children 嵌套树）
+    // node 为 FileExplorer 节点：name 是显示名，data 是后端原始节点（含 children 嵌套树）
     const raw = node?.data || {};
     const { folders, exercises } = countTree(raw);
 
     return (
         <div className="h-full min-h-0 flex flex-col items-center justify-center gap-2 bg-white">
-            <div className="text-base text-gray-400">{node?.label || raw.name}</div>
+            <div className="text-base text-gray-400">{node?.name || raw.name}</div>
             <div className="text-sm text-gray-400">
                 共 {folders} 个目录 · {exercises} 个练习
             </div>

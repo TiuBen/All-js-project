@@ -8,7 +8,7 @@ import { simulatorPlanApi } from '../api';
 
 const useSimulatorPlanStore = create((set, get) => ({
   // ---------- state ----------
-  plans: [], // 后端 simulator-plan 列表（已带 exercise_name / teacherNames / studentNames）
+  plans: [], // 后端 simulator-plan 列表（已带 exercises / exerciseNames / teacherNames / studentNames）
   loading: false,
   lastParams: undefined, // 上次 list 的查询条件，写操作后据此刷新
   loaded: false, // 是否已成功拉取过（区分「还没加载」与「确实没有计划」）
@@ -27,7 +27,7 @@ const useSimulatorPlanStore = create((set, get) => ({
     }
   },
 
-  // 新建计划（一天多份练习 → 后端按练习逐条建计划），成功后按上次查询条件刷新
+  // 新建计划（一份计划含多份练习 → 后端单条计划落库，并按 学员 × 练习 生成记录），成功后刷新
   async createPlans(data) {
     const created = await simulatorPlanApi.create(data);
     await get().loadPlans(get().lastParams);

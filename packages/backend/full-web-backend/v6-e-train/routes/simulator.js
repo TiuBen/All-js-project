@@ -41,14 +41,16 @@ simulatorDbRouter.put("/:id", requirePermission("simulator.question.update"), si
 simulatorDbRouter.delete("/:id", requirePermission("simulator.question.delete"), simulatorDb.remove);
 
 // ---------- 培训计划（/api/simulator-plans） ----------
-// 计划创建后在事务内按 students 逐人生成 simulator-record（available_teachers 复制计划 teachers 并排除学员本人）
+// 计划创建后在事务内按 学员 × 练习 逐条生成 simulator-record
+//（available_teachers 复制计划 teachers 并排除学员本人；唯一教员不能同时作为参训人员）
 const simulatorPlanRouter = express.Router();
 const simulatorPlan = require("../controllers/simulator/simulatorPlan");
 
-// 新建：POST /api/simulator-plans { date, exercises: [id], teachers: [id], students: [id] }（creater 取登录态）
+// 新建：POST /api/simulator-plans { date, exercises: [id数组], teachers: [id], students: [id] }（creater 取登录态）
 simulatorPlanRouter.post("/", requirePermission("simulator.plan.create"), simulatorPlan.create);
 
 // 列表：GET /api/simulator-plans?start=YYYY-MM-DD&end=YYYY-MM-DD（不传则全量，含教员/学员姓名解析）
+// 返回范围按权限过滤：view_all 全量；view_own 仅本人创建/任教员/任学员的计划
 simulatorPlanRouter.get(
     "/",
     requireAnyPermission(["simulator.plan.view_all", "simulator.plan.view_own"]),

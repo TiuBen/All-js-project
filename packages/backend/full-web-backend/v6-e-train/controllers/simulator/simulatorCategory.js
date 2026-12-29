@@ -20,10 +20,10 @@ async function create(req, res) {
         const { name, parent_id, node_type } = req.body || {};
         res.json({
             success: true,
-            data: await service.createCategory({ name, parent_id, node_type, creater_id: req.session?.userId }),
+            data: await service.createCategory({ name, parent_id, node_type, creater_id: req.session?.userId }, req.user),
         });
     } catch (err) {
-        res.status(400).json({ success: false, message: err.message });
+        res.status(err.status || 400).json({ success: false, message: err.message });
     }
 }
 
@@ -31,11 +31,11 @@ async function create(req, res) {
 // PUT /api/simulator-categories/:id { name?, sort_order? } → YEAR 骨架节点拒绝
 async function update(req, res) {
     try {
-        const data = await service.updateCategory(req.params.id, req.body || {});
+        const data = await service.updateCategory(req.params.id, req.body || {}, req.user);
         if (!data) return res.status(404).json({ success: false, message: "目录不存在" });
         res.json({ success: true, data });
     } catch (err) {
-        res.status(400).json({ success: false, message: err.message });
+        res.status(err.status || 400).json({ success: false, message: err.message });
     }
 }
 
@@ -43,11 +43,11 @@ async function update(req, res) {
 // DELETE /api/simulator-categories/:id → YEAR 骨架节点拒绝，有子目录拒绝
 async function remove(req, res) {
     try {
-        const ok = await service.deleteCategory(req.params.id);
+        const ok = await service.deleteCategory(req.params.id, req.user);
         if (!ok) return res.status(404).json({ success: false, message: "目录不存在" });
         res.json({ success: true, data: true });
     } catch (err) {
-        res.status(400).json({ success: false, message: err.message });
+        res.status(err.status || 400).json({ success: false, message: err.message });
     }
 }
 
@@ -55,11 +55,11 @@ async function remove(req, res) {
 // POST /api/simulator-categories/:id/copy → 递归复制子树，副本插到原节点后面
 async function copy(req, res) {
     try {
-        const data = await service.copyCategory(req.params.id);
+        const data = await service.copyCategory(req.params.id, req.user);
         if (!data) return res.status(404).json({ success: false, message: "目录不存在" });
         res.json({ success: true, data });
     } catch (err) {
-        res.status(400).json({ success: false, message: err.message });
+        res.status(err.status || 400).json({ success: false, message: err.message });
     }
 }
 

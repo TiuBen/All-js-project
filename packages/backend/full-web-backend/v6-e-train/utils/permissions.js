@@ -217,8 +217,16 @@ const DEFAULT_ROLE_PERMISSIONS = {
     [ROLES.TEACHER]: [
         "simulator.question.view",
         "simulator.question.view_detail",
+        // 教员可 CRUD 练习（FILE）：树节点角色策略见 utils/treeCrudPolicy.js
+        "simulator.question.create",
+        "simulator.question.update",
+        "simulator.question.delete",
 
         "simulator.plan.view_own",
+        // 教员：可创建计划，只能修改/删除自己创建的（update_own / delete_own）
+        "simulator.plan.create",
+        "simulator.plan.update_own",
+        "simulator.plan.delete_own",
 
         "simulator.student_record.view_own",
         "simulator.student_record.view_assigned",

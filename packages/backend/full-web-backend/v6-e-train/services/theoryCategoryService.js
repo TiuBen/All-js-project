@@ -9,6 +9,7 @@
 // tree_type 由后端从父节点继承，前端传什么都被忽略
 
 const pool = require("../config/pg");
+const { assertTreeCrud } = require("../utils/treeCrudPolicy");
 
 // ---------- 查询树（Read）----------
 // 平铺查出后内存组树：顶层按固定 sort_order（执照题库 0 最上 / 地方题库 1），children 嵌套返回
@@ -29,8 +30,12 @@ async function listTree() {
 // ---------- 新增（Create）----------
 // 只允许在地方题库内新建：parent_id 必填（顶层根由系统固定，API 不开放建根），
 // tree_type 继承父节点真实值（不信前端），sort_order = 同级最大值 + 1（后端计算）
-async function createCategory(data) {
+async function createCategory(data, user) {
     if (!data.name) throw new Error("目录名不能为空");
+
+    // 角色策略检查（写库前）：理论目录全部为 FOLDER；创建无父级顶级目录仅超级管理员
+    assertTreeCrud(user, "create", { kind: "FOLDER", isTopLevel: !data.parent_id });
+
     if (!data.parent_id) throw new Error("顶层目录由系统固定，不允许新建根目录");
 
     const parent = await getCategory(data.parent_id);
@@ -54,9 +59,12 @@ async function createCategory(data) {
 // ---------- 更新（Update）----------
 // 只接受 name / sort_order；换父（parent_id）一律拒绝 —— 跨题库移动从接口上杜绝；
 // 执照题库子树只读；顶层根目录固定不允许改名/排序
-async function updateCategory(id, data) {
+async function updateCategory(id, data, user) {
     const current = await getCategory(id);
     if (!current) return null;
+
+    // 角色策略检查（写库前）：顶级目录（parent_id 为空）仅超级管理员可操作
+    assertTreeCrud(user, "update", { kind: "FOLDER", isTopLevel: current.parent_id === null });
 
     if ("parent_id" in data && (data.parent_id || null) !== current.parent_id) {
         throw new Error("不允许移动目录（跨题库移动已被禁止）");
@@ -79,9 +87,12 @@ async function updateCategory(id, data) {
 
 // ---------- 删除（Delete）----------
 // 执照题库与顶层根不允许删除；有子目录或已挂题目时拒绝（防误删整棵子树/悬空题目）
-async function deleteCategory(id) {
+async function deleteCategory(id, user) {
     const current = await getCategory(id);
     if (!current) return null;
+
+    // 角色策略检查（写库前）：顶级目录仅超级管理员可操作
+    assertTreeCrud(user, "delete", { kind: "FOLDER", isTopLevel: current.parent_id === null });
 
     if (!current.parent_id) throw new Error("根目录由系统固定，不允许删除");
     if (current.tree_type !== "LOCAL") throw new Error("执照题库为系统固定目录，不允许删除");

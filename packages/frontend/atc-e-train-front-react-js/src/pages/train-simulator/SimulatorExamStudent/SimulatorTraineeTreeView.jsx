@@ -10,23 +10,28 @@
 //   有 record 且 status=PENDING（还没开始）→ 右侧出现选择教员下拉（index.jsx 编排）
 // 刷新：refreshToken 变化时重新拉取；拉取后若选中节点仍存在，自动抛回最新节点数据
 import { useEffect, useMemo, useState } from 'react';
-import TreeViewer from '../../../components/TreeViewer';
+import FileExplorer from '../../../components/FileExplorer';
 import { simulatorTraineeApi } from '../../../api';
 
-// 后端节点 → TreeViewer 节点：{ id, label, children, muted, meta, data }
-// 同一练习参训多次（records.length > 1）时在行尾显示次数
+// 后端节点 → FileExplorer 节点：{ id, name, type: 'folder'|'file', children, disabled, meta, data }
+// 同一练习参训多次（records.length > 1）时在行尾显示次数；没做过的练习节点置灰（disabled）
 function convert(nodes) {
-  return (nodes || []).map((n) => ({
-    id: n.id,
-    label: n.name,
-    children: n.children && n.children.length ? convert(n.children) : undefined,
-    muted: n.node_type === 'EXERCISE' && !n.record, // 没做过的练习置灰
-    meta:
-      n.node_type === 'EXERCISE' && n.records && n.records.length > 1
-        ? `${n.records.length} 次`
-        : undefined,
-    data: n, // 原始节点（含 record / records）随 onSelect 抛回
-  }));
+  return (nodes || []).map((n) => {
+    const isFile = n.node_type === 'FILE';
+    const children = n.children && n.children.length ? convert(n.children) : undefined;
+    return {
+      id: n.id,
+      name: n.name,
+      type: isFile ? 'file' : 'folder',
+      ...(children ? { children } : {}),
+      disabled: isFile && !n.record, // 没做过的练习置灰
+      meta:
+        isFile && n.records && n.records.length > 1
+          ? `${n.records.length} 次`
+          : undefined,
+      data: n, // 原始节点（含 record / records）随 onSelect 抛回
+    };
+  });
 }
 
 // 在树里按 id 找节点（刷新后重抛最新数据用）
@@ -42,7 +47,7 @@ function findNode(nodes, id) {
 }
 
 export default function SimulatorTraineeTreeView({ selectedId, onSelect, refreshToken = 0, className = '' }) {
-  const [nodes, setNodes] = useState([]); // 后端原始树（非 TreeViewer 结构）
+  const [nodes, setNodes] = useState([]); // 后端原始树（非 FileExplorer 结构）
 
   // 拉取受训树：挂载 / refreshToken 变化（选完教员等操作后由父组件递增）
   useEffect(() => {
@@ -66,20 +71,23 @@ export default function SimulatorTraineeTreeView({ selectedId, onSelect, refresh
   }, [refreshToken]);
 
   const handleSelect = (tvNode) => {
-    // TreeViewer 节点的 data = 后端原始节点
+    // FileExplorer 节点的 data = 后端原始节点
     onSelect && onSelect(tvNode.data || tvNode);
   };
 
-  // convert 结果按 nodes 记忆：否则每次渲染都生成新数组，TreeViewer 会因
+  // convert 结果按 nodes 记忆：否则每次渲染都生成新数组，FileExplorer 会因
   // data 引用变化把展开状态重置（表现为一点节点整棵树缩回去）
   const tree = useMemo(() => convert(nodes), [nodes]);
 
   return (
-    <TreeViewer
+    <FileExplorer
       data={tree}
       selectedId={selectedId}
       onSelect={handleSelect}
-      className={className}
+      contextMenu={false}
+      treeOnly
+      showTreeHeader={false}
+      className={`!border-0 !rounded-none ${className}`}
     />
   );
 }

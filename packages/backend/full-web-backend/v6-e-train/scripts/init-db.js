@@ -143,12 +143,12 @@ CREATE TABLE IF NOT EXISTS "theory-exam-answer" (
 CREATE INDEX IF NOT EXISTS "theory-exam-answer_question_id_idx" ON "theory-exam-answer"("question_id");
 
 -- simulator-exercise：模拟机练习库（目录与练习内容合并）
--- parent_id 为空 → 一级目录（FOLDER，data 空）；挂目录下 → 二级练习（EXERCISE，data 完整 JSON）
--- 层级合法性（FOLDER 不能挂 EXERCISE 下等）由后端校验
+-- parent_id 为空 → 一级目录（FOLDER，data 空）；挂目录下 → 二级练习（FILE，data 完整 JSON）
+-- 层级合法性（FOLDER 不能挂 FILE 下等）由后端校验
 CREATE TABLE IF NOT EXISTS "simulator-exercise" (
   "id"         SERIAL PRIMARY KEY,
   "name"       TEXT NOT NULL,                     -- 节点名称（目录名或练习名，如 FX-261201）
-  "node_type"  "SimulatorExerciseType" NOT NULL DEFAULT 'FOLDER', -- FOLDER 目录 / EXERCISE 练习
+  "node_type"  "SimulatorExerciseType" NOT NULL DEFAULT 'FOLDER', -- FOLDER 目录 / FILE 练习
   "parent_id"  INT REFERENCES "simulator-exercise"("id") ON DELETE RESTRICT,
   "data"       JSONB,                             -- 练习完整内容（FOLDER 为空）
   "sort_order" INT NOT NULL DEFAULT 0,
@@ -159,9 +159,11 @@ CREATE TABLE IF NOT EXISTS "simulator-exercise" (
 CREATE INDEX IF NOT EXISTS "simulator-exercise_parent_id_sort_order_idx" ON "simulator-exercise"("parent_id", "sort_order");
 CREATE INDEX IF NOT EXISTS "simulator-exercise_node_type_idx" ON "simulator-exercise"("node_type");
 
--- simulator-plan：培训计划（teachers 是可选教员名单、students 是学员名单，
--- 直接存 id 数组——数据库无法约束其有效性，Express 创建计划时必须校验：
--- id 存在、教员 is_instructor=true、账号启用、无重复）
+-- simulator-plan：培训计划（一份计划 = 某天的一批练习 + 同一批教员/参训人员）
+-- exercises 存练习 id 数组（每项必须是 FILE 节点）；teachers / students 直接存 id 数组
+-- ——数据库无法约束其有效性，Express 创建计划时必须校验：
+--   练习 id 存在且为 FILE 节点、教员 is_instructor=true、账号启用、无重复、
+--   唯一教员不能同时作为参训人员（否则该学员的可用教员池为空，自己不能给自己当教员）
 CREATE TABLE IF NOT EXISTS "simulator-plan" (
   "id"          SERIAL PRIMARY KEY,
   "name"        TEXT NOT NULL,
@@ -169,21 +171,22 @@ CREATE TABLE IF NOT EXISTS "simulator-plan" (
   "end_date"    DATE,
   "status"      "SimulatorPlanStatus" NOT NULL DEFAULT 'DRAFT',
   "description" TEXT,
-  "exercise_id" INT NOT NULL REFERENCES "simulator-exercise"("id") ON DELETE RESTRICT, -- 必须指向 EXERCISE 节点
+  "exercises"   INT[] NOT NULL,                   -- 计划练习 id 数组（integer[]，每项指向 FILE 节点）
   "teachers"    INT[] NOT NULL,                   -- 计划教员 id 数组（integer[]）
   "students"    INT[] NOT NULL,                   -- 计划学员 id 数组（integer[]）
   "creater_id"  INT NOT NULL REFERENCES "user"("id") ON DELETE RESTRICT,
   "created_at"  TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updated_at"  TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-CREATE INDEX IF NOT EXISTS "simulator-plan_exercise_id_idx" ON "simulator-plan"("exercise_id");
+CREATE INDEX IF NOT EXISTS "simulator-plan_exercises_idx" ON "simulator-plan" USING GIN ("exercises");
 CREATE INDEX IF NOT EXISTS "simulator-plan_creater_id_idx" ON "simulator-plan"("creater_id");
 CREATE INDEX IF NOT EXISTS "simulator-plan_status_start_date_idx" ON "simulator-plan"("status", "start_date");
 
--- simulator-record：实际培训记录（一条 = 一名学员在一份计划中的一次培训）
--- 计划创建时按 students 逐人生成：available_teachers 复制计划 teachers 但排除学员本人
--- （教员可参训，不能带教自己；计划后续修改不回写）；instructor_id 初始为空、选定后回填，
--- 教员池只剩一个人（单教员计划/唯一教员即学员本人）时直接回填并推进状态 IN_PROGRESS
+-- simulator-record：实际培训记录（一条 = 一名学员对计划中一份练习的一次培训）
+-- 计划创建时按 students × exercises 逐条生成：available_teachers 复制计划 teachers 但排除学员本人
+-- （教员可参训，不能带教自己；唯一教员不能同时参训，创建计划时已拦截；
+--   计划后续修改不回写）；instructor_id 初始为空、选定后回填，
+-- 教员池只剩一个人（单教员计划）时直接回填并推进状态 IN_PROGRESS
 -- （后端校验其在 available_teachers 中且 is_instructor=true、账号启用）；
 -- exercise_snapshot 保存创建时的完整练习内容，练习库修改不影响历史
 CREATE TABLE IF NOT EXISTS "simulator-record" (
@@ -228,7 +231,7 @@ async function main() {
   const ENUMS = [
     ["QuestionType", "('SINGLE_CHOICE','MULTIPLE_CHOICE','FILL_BLANK','SHORT_ANSWER','TRUE_FALSE')"],
     ["CategoryTreeType", "('LICENSE','LOCAL')"],
-    ["SimulatorExerciseType", "('FOLDER','EXERCISE')"],
+    ["SimulatorExerciseType", "('FOLDER','FILE')"],
     ["SimulatorPlanStatus", "('DRAFT','ACTIVE','CLOSED')"],
     ["SimulatorRecordStatus", "('PENDING','IN_PROGRESS','COMPLETED','CANCELLED')"],
     ["TheoryExamStatus", "('PENDING','IN_PROGRESS','COMPLETED','VOIDED')"],
@@ -239,7 +242,16 @@ async function main() {
     EXCEPTION WHEN duplicate_object THEN NULL;
     END $$;`);
   }
-  console.log('[2] 枚举就绪（' + ENUMS.length + ' 个，已存在则跳过）');
+  // 旧库迁移：枚举值 EXERCISE 已更名为 FILE（节点类型与 FileExplorer 的 folder/file 语义对齐）
+  await client.query(`DO $$ BEGIN
+    IF EXISTS (
+      SELECT 1 FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid
+      WHERE t.typname = 'SimulatorExerciseType' AND e.enumlabel = 'EXERCISE'
+    ) THEN
+      ALTER TYPE "SimulatorExerciseType" RENAME VALUE 'EXERCISE' TO 'FILE';
+    END IF;
+  END $$;`);
+  console.log('[2] 枚举就绪（' + ENUMS.length + ' 个，已存在则跳过；EXERCISE→FILE 迁移已完成）');
 
   await client.query(DDL);
   console.log('[3] 建表完成（14 张业务表，已存在则跳过）');

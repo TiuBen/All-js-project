@@ -1,0 +1,113 @@
+// ============================================================
+// 5. SimulatorExercise：模拟机练习库（目录 + 练习内容合并）
+//
+// parentId = null       -> 一级目录（FOLDER，data 为空）
+// parentId = 目录 id    -> 二级练习（FILE，data 保存完整 JSON）
+// ============================================================
+
+model SimulatorExercise {
+    id   Int    @id @default(autoincrement())
+    name String
+
+    nodeType NodeType @default(FOLDER) @map("node_type")
+
+    parentId Int?                @map("parent_id")
+    parent   SimulatorExercise?  @relation("SimulatorExerciseTree", fields: [parentId], references: [id], onDelete: Restrict)
+    children SimulatorExercise[] @relation("SimulatorExerciseTree")
+
+    // FOLDER 为空，FILE 保存完整练习 JSON
+    data Json?
+
+    sortOrder Int @default(0) @map("sort_order")
+
+    // 引用该练习的培训计划
+
+    // 引用该练习的实际培训记录
+    records SimulatorRecord[]
+
+    simulatorType SimulatorType
+
+    createrId Int      @map("creater_id")
+    creater   User     @relation("SimulatorExerciseCreator", fields: [createrId], references: [id], onDelete: Restrict)
+    createdAt DateTime @default(now()) @map("created_at")
+    updatedAt DateTime @updatedAt @map("updated_at")
+
+    @@index([parentId, sortOrder])
+    @@index([nodeType])
+    @@map("simulator-exercise")
+}
+
+// ============================================================
+// 6. SimulatorPlan：模拟机培训计划
+// ============================================================
+
+model SimulatorPlan {
+    id          Int     @id @default(autoincrement())
+    name        String
+    description String?
+
+    startDate DateTime? @map("start_date") @db.Date
+    endDate   DateTime? @map("end_date") @db.Date
+
+    status PlanStatus @default(DRAFT)
+
+    // 计划练习 ID 数组；每项必须指向 FILE 类型节点
+    exercises Int[]
+
+    // 计划教员、学员 ID 数组
+    teachers Int[]
+    students Int[]
+
+    createrId Int  @map("creater_id")
+    creater   User @relation("SimulatorPlanCreator", fields: [createrId], references: [id], onDelete: Restrict)
+
+    records SimulatorRecord[]
+
+    createdAt DateTime @default(now()) @map("created_at")
+    updatedAt DateTime @updatedAt @map("updated_at")
+
+    @@index([createrId])
+    @@index([status, startDate])
+    @@map("simulator-plan")
+}
+
+// ============================================================
+// 7. SimulatorRecord：一名学员在一份计划中的一次实际培训
+// ============================================================
+
+model SimulatorRecord {
+    id Int @id @default(autoincrement())
+
+    planId Int           @map("plan_id")
+    plan   SimulatorPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
+
+    traineeId Int  @map("trainee_id")
+    trainee   User @relation("SimulatorRecordTrainee", fields: [traineeId], references: [id], onDelete: Restrict)
+
+    // 可选阅卷老师
+    availableTeachers Int[] @map("available_teachers")
+    // 实际教员
+    instructorId      Int?  @map("instructor_id")
+    instructor        User? @relation("SimulatorRecordInstructor", fields: [instructorId], references: [id], onDelete: Restrict)
+
+    exerciseId Int               @map("exercise_id")
+    exercise   SimulatorExercise @relation(fields: [exerciseId], references: [id], onDelete: Restrict)
+
+    status           RecordStatus @default(PENDING)
+    exerciseSnapshot Json         @map("exercise_snapshot")
+
+    result               Json?
+    traineeEvaluation    Json? @map("trainee_evaluation")
+    instructorEvaluation Json? @map("instructor_evaluation")
+
+    startedAt   DateTime? @map("started_at")
+    completedAt DateTime? @map("completed_at")
+    createdAt   DateTime  @default(now()) @map("created_at")
+    updatedAt   DateTime  @updatedAt @map("updated_at")
+
+    @@index([planId])
+    @@index([traineeId])
+    @@index([instructorId])
+    @@index([status])
+    @@map("simulator-record")
+}

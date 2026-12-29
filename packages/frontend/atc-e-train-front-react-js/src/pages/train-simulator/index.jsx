@@ -1,7 +1,7 @@
 // src/pages/train-simulator/index.jsx - 模拟机培训布局：仅页签容器
 // 页签由嵌套路由驱动：/simulator/database(模拟机题库) /simulator/plan(模拟机培训计划)
 // /simulator/instructor(带培记录) /simulator/trainee(受训记录)
-// 每个页签页面内部自带左侧 TreeViewer（见各子页面），布局不共用树
+// 每个页签页面内部自带左侧 FileExplorer（见各子页面），布局不共用树
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Database, CalendarDays, UserCheck, GraduationCap } from "lucide-react";
 import Tabs from "../../components/Tabs";

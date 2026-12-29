@@ -5,9 +5,10 @@
 //   点日历上的具体任务 chip → 展示该条已保存任务（预填该计划的练习/教员/参训人员，可修改）
 //   数据获取集中在这里：
 //     员工 → userStore（PG user 表，is_instructor 区分教员栏；学员列展示全部人员，教员也可参训）
-//     练习 → simulatorCategoryStore（练习库树里的 EXERCISE 节点，created_at 反序）
+//     练习 → simulatorCategoryStore（练习库树里的 FILE 节点，created_at 反序）
 //     培训计划 → simulatorPlanStore（/api/simulator-plans，只取 simulator-plan 表，
-//       teachers/students 存 id 数组；保存时一天多份练习各建一条计划，后端事务内按学员生成 simulator-record）
+//       exercises/teachers/students 存 id 数组；保存时一天一条计划（含多份练习），
+//       后端事务内按 学员 × 练习 生成 simulator-record）
 import { useEffect, useMemo, useState } from 'react';
 import dayjs from 'dayjs';
 import useUserStore from '../../../store/userStore';
@@ -18,11 +19,11 @@ import PlanCalendar from './PlanCalendar';
 import PlanDialog from './PlanDialog';
 import usePermission from '../../../permissions/usePermission';
 
-// 递归收集练习库树里的练习节点（node_type=EXERCISE）作为可安排的练习列表
+// 递归收集练习库树里的练习节点（node_type=FILE）作为可安排的练习列表
 function collectExercises(nodes, parents = [], acc = []) {
   for (const n of nodes) {
     const path = [...parents, n.name].join(' / ');
-    if (n.node_type === 'EXERCISE') acc.push({ id: n.id, name: n.name, path, createdAt: n.created_at });
+    if (n.node_type === 'FILE') acc.push({ id: n.id, name: n.name, path, createdAt: n.created_at });
     if (n.children) collectExercises(n.children, [...parents, n.name], acc);
   }
   return acc;
@@ -37,7 +38,7 @@ const isPastDate = (date) => dayjs(date).isBefore(dayjs().startOf('day'), 'day')
 const PAST_TIP = '历史日期仅可查看，不能修改';
 
 export default function SimulatorPlan() {
-  const { users, loadUsers } = useUserStore();
+  const { users, loadUsers, currentUser } = useUserStore();
   const { tree, loadCategories } = useSimulatorCategoryStore();
   const plans = useSimulatorPlanStore((s) => s.plans);
   const loadPlans = useSimulatorPlanStore((s) => s.loadPlans);
@@ -46,16 +47,24 @@ export default function SimulatorPlan() {
   const [dialogDate, setDialogDate] = useState(null); // Dialog 打开的日期（'YYYY-MM-DD'，null = 关闭）
   const [editingPlanId, setEditingPlanId] = useState(null); // null = 新建任务；有值 = 展示/编辑该已保存任务
   const [readOnly, setReadOnly] = useState(false); // 历史日期只读（可点击查看，不能修改）
-  // 计划写权限按操作分开：创建=plan.create；修改（含改派/先删后建）=update_all|update_own；删除=delete_all|delete_own
-  // 只有 view_own/view_all 时整个计划页只读（点击任务/日期只能查看，不能新建/修改）
-  const { hasAnyPermission } = usePermission();
-  const canManage = hasAnyPermission([
-    'simulator.plan.create',
-    'simulator.plan.update_all',
-    'simulator.plan.update_own',
-    'simulator.plan.delete_all',
-    'simulator.plan.delete_own',
-  ]);
+  // 计划权限按操作拆分：
+  //   创建 = simulator.plan.create
+  //   修改 = simulator.plan.update_all | update_own（own 仅限本人创建）
+  //   删除 = simulator.plan.delete_all | delete_own（own 仅限本人创建）
+  const { hasPermission } = usePermission();
+  const canCreate = hasPermission('simulator.plan.create');
+  const canUpdateAll = hasPermission('simulator.plan.update_all');
+  const canUpdateOwn = hasPermission('simulator.plan.update_own');
+  const canDeleteAll = hasPermission('simulator.plan.delete_all');
+  const canDeleteOwn = hasPermission('simulator.plan.delete_own');
+  // 超级管理员/培训主管可编辑全部；教员仅可编辑自己创建的计划；普通员工/学员不可编辑
+  const canEditPlan = (plan) => {
+    if (!plan || !canCreate) return false;
+    const owner = currentUser?.id != null && plan.creater_id === currentUser.id;
+    const canUpdate = canUpdateAll || (canUpdateOwn && owner);
+    const canDelete = canDeleteAll || (canDeleteOwn && owner);
+    return canUpdate && canDelete;
+  };
   const [draft, setDraft] = useState(emptyDraft());
 
   useEffect(() => {
@@ -77,17 +86,14 @@ export default function SimulatorPlan() {
   const trainees = users;
 
   // ---- 点日期标题 / 格子空白：新建培训任务（空白草稿，保留当天已有任务）----
+  //   普通员工 / 学员无创建权限：点击日期什么都不做（不弹提示、不打开弹窗）
   //   历史日期：只读查看当天任务（有多条先展示第一条），无任务则展示空白只读安排
   const openCreate = (date) => {
-    // 历史日期 / 无管理权限：只读查看当天任务（有多条先展示第一条）
-    if (isPastDate(date) || !canManage) {
+    if (!canCreate) return;
+    if (isPastDate(date)) {
       const dayPlans = (plans || []).filter((p) => p.start_date === date);
       if (dayPlans.length) {
         openTask(dayPlans[0]);
-        return;
-      }
-      if (!canManage) {
-        alert('没有操作权限');
         return;
       }
       setReadOnly(true);
@@ -105,13 +111,15 @@ export default function SimulatorPlan() {
   // ---- 点具体任务 chip：展示该任务（预填该条计划的练习 / 教员 / 参训人员）----
   //   历史日期的任务进入只读模式：能看不能改
   const openTask = (plan) => {
-    const ex =
-      exercises.find((e) => e.id === plan.exercise_id) ||
-      (plan.exercise_id ? { id: plan.exercise_id, name: plan.exercise_name } : null);
-    setReadOnly(isPastDate(plan.start_date));
+    // 计划练习 id 数组 → 草稿练习对象（练习库里有就取完整信息，否则用后端解析的名称兜底）
+    const planExs = (plan.exercises || []).map(
+      (id, i) => exercises.find((e) => e.id === id) || { id, name: plan.exerciseNames?.[i] || `#${id}` }
+    );
+    // 历史日期只读；没有该计划修改/删除权限（如教员的非本人创建计划）也只读
+    setReadOnly(isPastDate(plan.start_date) || !canEditPlan(plan));
     setEditingPlanId(plan.id);
     setDraft({
-      exercises: ex ? [ex] : [],
+      exercises: planExs,
       instructorIds: [...(plan.teachers || [])],
       traineeIds: [...(plan.students || [])],
     });
@@ -119,16 +127,24 @@ export default function SimulatorPlan() {
   };
 
   // ---- Dialog 内草稿的增删（checkbox 勾选与拖拽共用；只读态直接忽略）----
+  // 唯一教员不能同时作为参训人员（自己不能给自己当教员）：教员只选 1 人时，
+  // 自动从参训名单里剔除该教员（PlanDialog 中对应学员 checkbox 也会禁用）
+  const normalizeDraft = (d) => {
+    if (d.instructorIds.length === 1 && d.traineeIds.includes(d.instructorIds[0])) {
+      return { ...d, traineeIds: d.traineeIds.filter((id) => id !== d.instructorIds[0]) };
+    }
+    return d;
+  };
   const toggleInDraft = (key, entry, idOf) =>
     setDraft((d) => {
       if (readOnly) return d;
       const list = d[key];
       const id = idOf(entry);
       const exists = list.some((x) => idOf(x) === id);
-      return {
+      return normalizeDraft({
         ...d,
         [key]: exists ? list.filter((x) => idOf(x) !== id) : [...list, entry],
-      };
+      });
     });
 
   const handleToggleExercise = (ex) => toggleInDraft('exercises', ex, (x) => x.id);
@@ -140,7 +156,7 @@ export default function SimulatorPlan() {
     setDraft((d) =>
       readOnly || d[key].some((x) => (key === 'exercises' ? x.id === entry.id : x === entry))
         ? d
-        : { ...d, [key]: [...d[key], entry] }
+        : normalizeDraft({ ...d, [key]: [...d[key], entry] })
     );
 
   const handleAddExercise = (ex) => addInDraft('exercises', ex);
@@ -154,14 +170,11 @@ export default function SimulatorPlan() {
   };
 
   // 「完成」：
-  //   新建任务 → 直接追加创建（当天已有任务保留）
+  //   新建任务 → 直接追加创建（一份计划含多份练习；当天已有任务保留）
   //   展示/编辑既有任务 → 先删该条旧计划再按草稿新建（不波及当天其它任务）
   const handleComplete = async () => {
-    if (!dialogDate) return;
-    if (!canManage) {
-      alert('没有操作权限');
-      return;
-    }
+    if (!dialogDate || readOnly) return;
+    if (!canCreate) return;
     if (isPastDate(dialogDate)) {
       alert(PAST_TIP);
       return;
@@ -209,7 +222,13 @@ export default function SimulatorPlan() {
         open={!!dialogDate}
         date={dialogDate}
         isNew={!editingPlanId}
-        readOnly={readOnly || !canManage}
+        readOnly={readOnly}
+        blockedTraineeId={draft.instructorIds.length === 1 ? draft.instructorIds[0] : null}
+        readOnlyTip={
+          dialogDate && !isPastDate(dialogDate)
+            ? '该培训计划仅可查看，不能修改'
+            : '历史日期仅可查看，不能修改'
+        }
         exercises={exercises}
         instructors={instructors}
         trainees={trainees}

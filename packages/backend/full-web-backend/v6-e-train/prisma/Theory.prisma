@@ -1,0 +1,164 @@
+// TheoryDb
+// TheoryPlan
+// TheoryExercise
+
+enum NodeType {
+    FOLDER
+    FILE
+}
+
+/// 培训计划 / 理论考试计划状态
+enum PlanStatus {
+    DRAFT
+    ACTIVE
+    CLOSED
+}
+
+/// 模拟机实际培训记录 / 理论实际考试记录共用状态
+enum RecordStatus {
+    PENDING
+    IN_PROGRESS
+    COMPLETED
+    CANCELLED
+}
+
+// ============================================================
+// 2. TheoryDb：理论题库目录 + 题目合并
+//
+// parentId = null              -> 顶级目录（FOLDER）
+// parentId = 顶级目录 id       -> 二级目录（FOLDER）
+// parentId = 二级目录 id       -> 理论题目（FILE）
+//
+// LICENSE / LOCAL 作为顶级目录名称。
+// canChange 表示节点内容是否允许被修改；仍须结合后端 RBAC 权限判断。
+// ============================================================
+
+model TheoryExercise {
+    id   Int    @id @default(autoincrement())
+    name String
+
+    nodeType NodeType @default(FOLDER) @map("node_type")
+
+    parentId Int?             @map("parent_id")
+    parent   TheoryExercise?  @relation("TheoryDbTree", fields: [parentId], references: [id], onDelete: Restrict)
+    children TheoryExercise[] @relation("TheoryDbTree")
+
+    // FOLDER 必须为 null；FILE 保存完整题目 JSON
+    // 建议 JSON 结构包含 content、type、options、answer、explain 等字段
+    data Json?
+
+    sortOrder Int @default(0) @map("sort_order")
+
+    // 原题库试题编号，便于导入去重和检索
+    examNo    String? @map("exam_no")
+    // 节点是否允许修改；不等同于用户权限
+    canChange Boolean @default(true) @map("can_change")
+
+    // 引用该练习的培训计划
+
+    // 引用该练习的实际培训记录
+    records SimulatorRecord[]
+
+    questionTyee QuestionType
+
+    createrId Int      @map("creater_id")
+    createdBy User     @relation("TheoryExerciseCreator", fields: [createrId], references: [id], onDelete: Restrict)
+    createdAt DateTime @default(now()) @map("created_at")
+    updatedAt DateTime @updatedAt @map("updated_at")
+
+    exerciseSnapshot Json @map("theory_exercise_snapshot")
+}
+
+// ============================================================
+// 3. TheoryPlan：试卷配置 + 考试安排
+// 一条 TheoryPlan 同时代表：
+// - 一套理论考试题目配置（dbs）
+// - 一次考试安排（日期、教员、学员）
+// dbs 示例：
+// [
+//   { "dbId": 101, "sortOrder": 1, "score": 5 },
+//   { "dbId": 102, "sortOrder": 2, "score": 10 }
+// ]
+// teachers / students 是用户 ID 数组，须在 service 层校验。
+// 需要再次使用同一套试卷时，复制 TheoryPlan 创建新计划。
+// ============================================================
+
+model TheoryPlan {
+    id          Int     @id @default(autoincrement())
+    name        String
+    description String?
+
+    startDate DateTime? @map("start_date") @db.Date
+    endDate   DateTime? @map("end_date") @db.Date
+
+    status PlanStatus @default(DRAFT)
+
+    // 题目配置 JSON 数组，每项包含 dbId / sortOrder / score 等
+    dbs Json
+
+    // 可选教员 ID 数组、参加考试的学员 ID 数组
+    teachers Int[]
+    students Int[]
+
+    createrId Int  @map("creater_id")
+    creater   User @relation("TheoryPlanCreator", fields: [createrId], references: [id], onDelete: Restrict)
+
+    records TheoryRecord[]
+
+    createdAt DateTime @default(now()) @map("created_at")
+    updatedAt DateTime @updatedAt @map("updated_at")
+
+    @@index([createrId])
+    @@index([status, startDate])
+    @@map("theory-plan")
+}
+
+// ============================================================
+// 4. TheoryRecord：一名学员的一次实际理论考试
+//
+// 创建计划时按学员逐人生成记录：
+// - availableTeachers：计划教员池快照
+// - instructorId：实际监考教员，开始/分配考试时回填
+// - dbSnapshot：本次考试完整题目快照（包含当时题干、选项、答案、解析、分值等）
+// - answers：学员作答及逐题得分 JSON
+//
+// dbSnapshot 和 answers 分开，避免每次保存答案都重写题目快照。
+// ============================================================
+
+model TheoryRecord {
+    id Int @id @default(autoincrement())
+
+    planId Int        @map("plan_id")
+    plan   TheoryPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
+
+    traineeId Int  @map("trainee_id")
+    trainee   User @relation("TheoryRecordTrainee", fields: [traineeId], references: [id], onDelete: Restrict)
+
+    // 可选阅卷老师
+    availableTeachers Int[] @map("available_teachers")
+    // 实际评分教员
+    instructorId      Int?  @map("instructor_id")
+    instructor        User? @relation("TheoryRecordInstructor", fields: [instructorId], references: [id], onDelete: Restrict)
+
+    // exerciseId Int         理论考试没有
+    // exercise   SimulatorExercise 理论考试没有
+
+    status     RecordStatus @default(PENDING)
+    // 考试开始时生成的完整题目快照；后续不再依赖 TheoryDb 当前内容
+    dbSnapshot Json         @map("db_snapshot")
+
+    // 学员作答、逐题得分等，例如：
+    // [{ "dbId": 101, "answer": "A", "score": 5, "maxScore": 5 }]
+    result Json?
+
+    startedAt   DateTime? @map("started_at")
+    completedAt DateTime? @map("completed_at")
+    createdAt   DateTime  @default(now()) @map("created_at")
+    updatedAt   DateTime  @updatedAt @map("updated_at")
+
+    @@index([planId])
+    @@index([traineeId, createdAt])
+    @@index([instructorId, createdAt])
+    @@index([status])
+    @@map("theory-record")
+}

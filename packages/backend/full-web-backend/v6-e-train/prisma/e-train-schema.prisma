@@ -1,0 +1,146 @@
+// ============================================================
+// e-train 培训系统 Prisma Schema
+// PostgreSQL + Prisma
+//
+// Theory 按照 Simulator 的三表结构改造：
+// 1. TheoryDb：目录 + 理论题目合并，使用 SimulatorExerciseType 区分 FOLDER / FILE
+// 2. TheoryPlan：同时保存试卷配置和考试安排（题目配置、日期、教员、学员）
+// 3. TheoryRecord：每名学员一条实际考试记录，保存题目快照、作答和成绩
+// 4. TheoryExercise / TheoryExerciseQuestion / TheoryExam / TheoryExamAnswer
+//    全部由 TheoryPlan / TheoryRecord 替代
+// 5. SimulatorRecord 与 TheoryRecord 共用 RecordStatus
+// 6. 不再使用 CategoryTreeType；LICENSE / LOCAL 通过 TheoryDb 顶级目录区分
+//
+// 重要约定：
+// - TheoryDb 的 FOLDER 节点 data 必须为 null；FILE 节点 data 保存完整题目 JSON。
+// - TheoryPlan.dbs 保存题目配置 JSON 数组：
+//   [{ "dbId": 1, "sortOrder": 1, "score": 5 }]
+// - TheoryPlan 同时是一份试卷配置和一次考试安排。需要再次使用时，复制计划。
+// - 创建计划时，后端校验 dbs / teachers / students 中的 ID，且只允许选择 FILE 节点。
+// - 创建计划时，在事务内按学员逐人创建 TheoryRecord，并复制可选教员、题目快照。
+// - TheoryRecord.dbSnapshot 保存考试开始时的题目完整快照；题库后续修改不影响历史考试。
+// - TheoryRecord.answers 保存学员作答及逐题得分，不需要单独的答案表。
+// - dbSnapshot 中可能包含标准答案和解析，答题接口绝不能原样返回给学员。
+// - Int[] / Json 内的 ID 不具备数据库外键约束，必须在 Express service 层校验。
+// - FOLDER / FILE 层级合法性、canChange 权限等也必须由后端校验。
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// ENUM
+// ============================================================
+
+/// 理论题型
+enum QuestionType {
+  SINGLE_CHOICE
+  MULTIPLE_CHOICE
+  FILL_BLANK
+  SHORT_ANSWER
+  TRUE_FALSE
+}
+
+/// 模拟机类型题型
+enum SimulatorType {
+  lianxi
+  fuxun
+  zizipaicha
+}
+
+/// 模拟机练习库 / 理论题库共用的目录节点类型
+enum SimulatorExerciseType {
+  FOLDER
+  FILE
+}
+
+// ============================================================
+// 1. 用户：教员、学员及系统用户共用一张表
+// ============================================================
+
+model User {
+  id      Int     @id @default(autoincrement())
+  name    String
+  gender  String?
+  phone   String? @unique
+  email   String? @unique
+  profile Json?
+
+  // 是否具备教员资格；不是互斥角色
+  isInstructor Boolean @default(false) @map("is_instructor")
+
+  // ADMIN / TRAINING_MANAGER / TEACHER / EMPLOYEE / TRAINEE
+  role String @default("EMPLOYEE")
+
+  // 登录认证
+  username     String? @unique
+  employeeNo   String? @unique @map("employee_no")
+  passwordHash String? @map("password_hash")
+  isActive     Boolean @default(true) @map("is_active")
+
+  // ---- Theory：题库创建人、计划创建人、实际考试学员/教员 ----
+  theoryDbsCreated          TheoryDb[]     @relation("TheoryDbCreator")
+  theoryPlansCreated        TheoryPlan[]   @relation("TheoryPlanCreator")
+  theoryRecordsAsTrainee    TheoryRecord[] @relation("TheoryRecordTrainee")
+  theoryRecordsAsInstructor TheoryRecord[] @relation("TheoryRecordInstructor")
+
+  // ---- Simulator：练习库创建人、计划创建人、实际培训学员/教员 ----
+  simulatorExercisesCreated    SimulatorExercise[] @relation("SimulatorExerciseCreator")
+  simulatorPlansCreated        SimulatorPlan[]     @relation("SimulatorPlanCreator")
+  simulatorRecordsAsInstructor SimulatorRecord[]   @relation("SimulatorRecordInstructor")
+  simulatorRecordsAsTrainee    SimulatorRecord[]   @relation("SimulatorRecordTrainee")
+
+  // ---- 系统日志 ----
+  eventLogs EventLog[] @relation("EventLogActor")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("user")
+}
+
+// ============================================================
+// 8. 系统事件日志
+// ============================================================
+
+model EventLog {
+  id Int @id @default(autoincrement())
+
+  userId Int?  @map("user_id")
+  user   User? @relation("EventLogActor", fields: [userId], references: [id], onDelete: SetNull)
+
+  // 操作人姓名快照
+  userName String @map("user_name")
+
+  action  String
+  content String
+
+  ip     String?
+  detail Json?
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
+  @@index([action, createdAt])
+  @@map("event-log")
+}
+
+// ============================================================
+// 9. 角色权限：角色 -> 权限标识数组
+// ============================================================
+
+model RolePermission {
+  id          Int      @id @default(autoincrement())
+  role        String   @unique
+  permissions Json     @default("[]")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("role-permission")
+}

@@ -5,7 +5,7 @@
 // 依据 prisma/howto.md（模拟机 3 表方案）修订：
 // 1. User 统一管理教员和学员（isInstructor 是教员资格标记，不是互斥角色）
 // 2. 模拟机目录与练习内容合并为一张 simulator-exercise
-//    （nodeType = FOLDER 目录 / EXERCISE 练习，parentId 自关联两层）
+//    （nodeType = FOLDER 目录 / FILE 练习，parentId 自关联两层）
 // 3. SimulatorPlan 直接存 teachers / students 的 id 数组（不再是两张关联表）
 // 4. SimulatorRecord 按学员逐人生成，availableTeachers 是可选教员池快照，
 //    instructorId 才是实际执行教员
@@ -55,10 +55,10 @@ enum CategoryTreeType {
   LOCAL
 }
 
-/// 模拟机练习库节点类型：FOLDER 一级目录（无练习数据）/ EXERCISE 二级练习（完整 JSON）
+/// 模拟机练习库节点类型：FOLDER 一级目录（无练习数据）/ FILE 二级练习（完整 JSON）
 enum SimulatorExerciseType {
   FOLDER
-  EXERCISE
+  FILE
 }
 
 /// 培训计划状态
@@ -290,7 +290,6 @@ model TheoryExam {
 
   @@index([traineeId, createdAt])
   @@index([instructorId, createdAt])
-  @@index([exerciseId])
   @@map("theory-exam")
 }
 
@@ -334,8 +333,8 @@ model TheoryExamAnswer {
 // ============================================================
 // 8. 模拟机练习库：目录与练习内容合并为一张表
 //    parentId = null  → 一级目录（FOLDER，data 为空）
-//    parentId = 目录id → 二级练习（EXERCISE，data 存完整 JSON，如 FX-261201）
-//    层级合法性（FOLDER 不能挂 EXERCISE 下、练习必须有合法目录父级）由后端校验
+//    parentId = 目录id → 二级练习（FILE，data 存完整 JSON，如 FX-261201）
+//    层级合法性（FOLDER 不能挂 FILE 下、练习必须有合法目录父级）由后端校验
 // ============================================================
 
 model SimulatorExercise {
@@ -353,7 +352,7 @@ model SimulatorExercise {
   // 子级目录或练习
   children SimulatorExercise[] @relation("SimulatorExerciseTree")
 
-  // 练习完整内容：FOLDER 为空，EXERCISE 保存完整 JSON（原 exercise_editor 的 {key: value} 形态）
+  // 练习完整内容：FOLDER 为空，FILE 保存完整 JSON（原 exercise_editor 的 {key: value} 形态）
   data Json?
 
   // 同级排序
@@ -365,7 +364,6 @@ model SimulatorExercise {
   creater User @relation("SimulatorExerciseCreater", fields: [createrId], references: [id], onDelete: Restrict)
 
   // 引用该练习的培训计划
-  plans SimulatorPlan[]
 
   // 引用该练习的实际培训记录
   records SimulatorRecord[]
@@ -397,10 +395,8 @@ model SimulatorPlan {
   status      SimulatorPlanStatus @default(DRAFT)
   description String?
 
-  // 培训练习（必须指向 EXERCISE 类型节点）
-  exerciseId Int @map("exercise_id")
-
-  exercise SimulatorExercise @relation(fields: [exerciseId], references: [id], onDelete: Restrict)
+  // 计划练习 id 数组（每项必须指向 FILE 类型节点；无法用 Prisma 关系表达，校验在 service 层）
+  exercises Int[]
 
   // 计划教员 id 数组（PostgreSQL: integer[]）
   teachers Int[]
@@ -413,13 +409,12 @@ model SimulatorPlan {
 
   creater User @relation("SimulatorPlanCreater", fields: [createrId], references: [id], onDelete: Restrict)
 
-  // 按学员逐人生成的实际培训记录
+  // 按学员 × 练习逐条生成的实际培训记录
   records SimulatorRecord[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  @@index([exerciseId])
   @@index([createrId])
   @@index([status, startDate])
   @@map("simulator-plan")

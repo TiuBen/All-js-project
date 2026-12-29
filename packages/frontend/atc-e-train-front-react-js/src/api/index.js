@@ -47,13 +47,13 @@ export const theoryDbApi = {
   detail: (id) => client.get(`/theory-dbs/${id}`),
 };
 
-// ---------- 模拟机练习库树（simulator-exercise 一张表：node_type = FOLDER 目录 / EXERCISE 练习）----------
-// 层级：年份目录（顶层 FOLDER）→ 月份目录（FOLDER）→ 练习（EXERCISE 叶子，内容存自身 data）
+// ---------- 模拟机练习库树（simulator-exercise 一张表：node_type = FOLDER 目录 / FILE 练习）----------
+// 层级：年份目录（顶层 FOLDER）→ 月份目录（FOLDER）→ 练习（FILE 叶子，内容存自身 data）
 export const simulatorCategoryApi = {
   // 整棵树：[{ id, name, node_type, parent_id, data, sort_order, children: [...] }]
   list: () => client.get('/simulator-categories'),
 
-  // 新建节点：{ name, parent_id, node_type }（月份下新建练习传 node_type:'EXERCISE'；creater 后端取登录态）
+  // 新建节点：{ name, parent_id, node_type }（月份下新建练习传 node_type:'FILE'；creater 后端取登录态）
   create: (data) => client.post('/simulator-categories', data),
 
   // 重命名 / 排序：{ name?, sort_order? }
@@ -66,7 +66,7 @@ export const simulatorCategoryApi = {
   remove: (id) => client.delete(`/simulator-categories/${id}`),
 };
 
-// ---------- 模拟机练习内容（= EXERCISE 节点的 data 字段，不再是独立表）----------
+// ---------- 模拟机练习内容（= FILE 节点的 data 字段，不再是独立表）----------
 export const simulatorDbApi = {
   // 练习内容：?category_id=练习节点id → [{ id, category_id, data, ... }]（数组包一条）
   list: (categoryId) => client.get('/simulator-dbs', { params: { category_id: categoryId } }),
@@ -84,7 +84,7 @@ export const simulatorPlanApi = {
   // 一天多份练习 → 每份练习一条计划；记录的 available_teachers 复制 teachers（教员池快照）
   create: (data) => client.post('/simulator-plans', data),
 
-  // 列表：?start=&end=（不传全量）→ [{ id, name, start_date, exercise_id, exercise_name,
+  // 列表：?start=&end=（不传全量）→ [{ id, name, start_date, exercises, exerciseNames, exercise_name(合并串),
   //   teachers, students, teacherNames, studentNames, creater_name, status, ... }]
   list: (params) => client.get('/simulator-plans', { params }),
 

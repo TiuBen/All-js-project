@@ -15,14 +15,14 @@ const connectionString =
   process.env.E_TRAIN_DATABASE_URL ||
   'postgresql://postgres:admin@127.0.0.1:5432/e_train';
 
-// 与前端 src/config/demoAccounts.js 保持一致
+// 与前端 src/config/demoAccounts.js 保持一致（role 同步设置，避免 admin 因默认 EMPLOYEE 看不到「权限管理」）
 const PASSWORD = 'Test@123';
 const ACCOUNTS = [
-  { name: '超级管理员', username: 'admin', createIfMissing: true },
-  { name: '刘琦', username: 'liuqi' },
-  { name: '刘国莲', username: 'liuguolian' },
-  { name: '沈宁', username: 'shenning' },
-  { name: '蓝宇航', username: 'lanyuhang' },
+  { name: '超级管理员', username: 'admin', createIfMissing: true, role: 'ADMIN' },
+  { name: '刘琦', username: 'liuqi', role: 'TRAINING_MANAGER' },
+  { name: '刘国莲', username: 'liuguolian', role: 'TEACHER' },
+  { name: '沈宁', username: 'shenning', role: 'EMPLOYEE' },
+  { name: '蓝宇航', username: 'lanyuhang', role: 'TRAINEE' },
 ];
 
 async function main() {
@@ -68,11 +68,11 @@ async function main() {
 
     await client.query(
       `UPDATE "user"
-       SET "username" = $1, "password_hash" = $2, "is_active" = true, "updated_at" = CURRENT_TIMESTAMP
-       WHERE id = $3`,
-      [acc.username, passwordHash, user.id]
+       SET "username" = $1, "password_hash" = $2, "role" = $3, "is_active" = true, "updated_at" = CURRENT_TIMESTAMP
+       WHERE id = $4`,
+      [acc.username, passwordHash, acc.role, user.id]
     );
-    console.log(`✅ ${acc.name}（id=${user.id}）登录账号 = ${acc.username} / ${PASSWORD}`);
+    console.log(`✅ ${acc.name}（id=${user.id}）登录账号 = ${acc.username} / ${PASSWORD}，角色 = ${acc.role}`);
   }
 
   await client.end();

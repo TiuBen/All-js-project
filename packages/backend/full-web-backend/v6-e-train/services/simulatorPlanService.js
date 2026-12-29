@@ -1,10 +1,10 @@
 // v6-e-train/services/simulatorPlanService.js - 培训计划业务逻辑（PG e_train）
-// simulator-plan：teachers / students 直接存 id 数组（数据库无法约束有效性，本层强校验）
-// 计划创建后按 students 逐人生成 simulator-record：
-//   - 先按学员生成（一名学员一条记录）
-//   - available_teachers 复制计划 teachers 但排除学员本人（教员可参训，
-//     若原样复制，参训的教员会出现在自己的可选教员池里）；计划后续修改不回写记录
-//   - 教员池只剩一个人（计划只有一个教员，或唯一教员就是学员本人）→ 不用学员再选，
+// simulator-plan：一份计划 = 某天的一批练习（exercises id 数组）+ 同一批 teachers / students
+// （id 数组数据库无法约束有效性，本层强校验）
+// 计划落库后按 students × exercises 逐条生成 simulator-record：
+//   - available_teachers 复制计划 teachers 但排除学员本人（教员可参训、不能带教自己）；
+//     唯一教员不能同时作为参训人员（否则其教员池为空），创建时直接拒绝
+//   - 教员池只剩一个人（计划只有一个教员且不是该学员）→ 不用学员再选，
 //     直接回填 instructor_id 并把状态推进到 IN_PROGRESS（视同教员已选定、培训开始）
 //   - instructor_id 初始为空，选定实际教员后回填
 //   - exercise_snapshot 保存创建时的练习内容快照
@@ -51,7 +51,7 @@ async function assertStudents(students) {
 }
 
 // ---------- 新增（Create）----------
-// 一天可安排多份练习 → 每份练习一条计划（同一批 teachers/students）
+// 一份计划包含多份练习：exercises 存练习 id 数组（同一批 teachers/students）
 // { date: 'YYYY-MM-DD', exercises: [exerciseId], teachers: [userId], students: [userId], creater_id }
 async function createPlans({ date, exercises, teachers, students, creater_id }) {
     assertWritableDate(date); // 只能新建今天及以后的计划
@@ -62,10 +62,16 @@ async function createPlans({ date, exercises, teachers, students, creater_id }) 
     const teacherIds = await assertTeachers(teachers);
     const studentIds = await assertStudents(students);
 
-    // 练习必须是 EXERCISE 节点（快照取其 data，无内容时存空对象）
+    // 唯一教员不能同时作为参训人员：其可用教员池 = teachers - 本人 会为空，自己不能给自己当教员
+    const emptyPool = studentIds.filter((id) => !teacherIds.some((t) => t !== id));
+    if (emptyPool.length) {
+        throw new Error("唯一教员不能同时作为参训人员（自己不能给自己当教员）");
+    }
+
+    // 练习必须是 FILE 节点（快照取其 data，无内容时存空对象）
     const { rows: exRows } = await pool.query(
         `SELECT "id", "name", "data" FROM "simulator-exercise"
-        WHERE "id" = ANY($1) AND "node_type" = 'EXERCISE'`,
+        WHERE "id" = ANY($1) AND "node_type" = 'FILE'`,
         [exIds]
     );
     if (exRows.length !== exIds.length) throw new Error("存在无效的练习（不存在或不是练习节点）");
@@ -75,19 +81,19 @@ async function createPlans({ date, exercises, teachers, students, creater_id }) 
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
-        const created = [];
+        // 计划名 = 练习名（顿号连接）+ 日期（日历/列表可读）
+        const exNames = exIds.map((id) => exById[id].name);
+        const { rows: planRows } = await client.query(
+            `INSERT INTO "simulator-plan" ("name", "start_date", "exercises", "teachers", "students", "creater_id")
+            VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+            [`${exNames.join("、")} ${date}`, date, exIds, teacherIds, studentIds, creater_id]
+        );
+        const plan = planRows[0];
+
+        // 按 学员 × 练习 逐条生成实际培训记录：教员池 = 计划 teachers 快照排除学员本人；
+        // 池里只剩一个人时自动指定为实际教员（免选），状态直接 IN_PROGRESS
         for (const exId of exIds) {
             const ex = exById[exId];
-            // 计划名 = 练习名 + 日期（日历/列表可读）
-            const { rows: planRows } = await client.query(
-                `INSERT INTO "simulator-plan" ("name", "start_date", "exercise_id", "teachers", "students", "creater_id")
-                VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
-                [`${ex.name} ${date}`, date, exId, teacherIds, studentIds, creater_id]
-            );
-            const plan = planRows[0];
-
-            // 按学员逐人生成实际培训记录：教员池 = 计划 teachers 快照排除学员本人；
-            // 池里只剩一个人时自动指定为实际教员（免选），状态直接 IN_PROGRESS
             for (const traineeId of studentIds) {
                 const poolForTrainee = teacherIds.filter((id) => id !== traineeId);
                 const autoInstructor = poolForTrainee.length === 1 ? poolForTrainee[0] : null;
@@ -108,10 +114,9 @@ async function createPlans({ date, exercises, teachers, students, creater_id }) 
                     ]
                 );
             }
-            created.push(plan);
         }
         await client.query("COMMIT");
-        return created;
+        return [plan];
     } catch (err) {
         await client.query("ROLLBACK");
         throw err;
@@ -121,21 +126,34 @@ async function createPlans({ date, exercises, teachers, students, creater_id }) 
 }
 
 // ---------- 查询（Read）----------
-// 可选 start/end 过滤（'YYYY-MM-DD'）；返回计划 + 练习名 + 创建人 + 教员/学员姓名解析
-async function listPlans({ start, end } = {}) {
+// 可选 start/end 过滤（'YYYY-MM-DD'）；返回计划 + 练习名解析 + 创建人 + 教员/学员姓名解析
+// 练习名：exerciseNames 与 exercises 一一对应；exercise_name 为合并展示串（日历 chip 用）
+// 数据范围（按权限）：
+//   simulator.plan.view_all → 全部计划（超级管理员 / 培训主管）
+//   simulator.plan.view_own → 仅与本人相关的计划（本人创建 / 计划教员 / 计划学员）
+async function listPlans({ start, end } = {}, user = null) {
     const conds = [];
     const params = [];
     if (start) { params.push(start); conds.push(`p."start_date" >= $${params.length}`); }
     if (end) { params.push(end); conds.push(`p."start_date" <= $${params.length}`); }
+    const perms = user?.permissions || [];
+    if (!perms.includes("simulator.plan.view_all")) {
+        if (perms.includes("simulator.plan.view_own") && user?.id != null) {
+            params.push(user.id);
+            const i = params.length;
+            conds.push(`(p."creater_id" = $${i} OR $${i} = ANY(p."teachers") OR $${i} = ANY(p."students"))`);
+        } else {
+            conds.push("1 = 0");
+        }
+    }
     const where = conds.length ? "WHERE " + conds.join(" AND ") : "";
     const { rows } = await pool.query(
         `SELECT p."id", p."name", p."start_date", p."end_date", p."status",
-                p."exercise_id", e."name" AS "exercise_name",
+                p."exercises",
                 p."teachers", p."students",
                 p."creater_id", u."name" AS "creater_name",
                 p."created_at"
         FROM "simulator-plan" p
-        JOIN "simulator-exercise" e ON e."id" = p."exercise_id"
         JOIN "user" u ON u."id" = p."creater_id"
         ${where}
         ORDER BY p."start_date", p."id"`,
@@ -147,7 +165,21 @@ async function listPlans({ start, end } = {}) {
     const { rows: users } = await pool.query(`SELECT "id", "name", "is_instructor" FROM "user"`);
     const nameById = {};
     users.forEach((u) => (nameById[u.id] = u.name));
+
+    // 练习 id → 练习名解析（收集全部计划的练习 id，一次查库）
+    const allExIds = [...new Set(rows.flatMap((r) => r.exercises || []))];
+    const exNameById = {};
+    if (allExIds.length) {
+        const { rows: exRows } = await pool.query(
+            `SELECT "id", "name" FROM "simulator-exercise" WHERE "id" = ANY($1)`,
+            [allExIds]
+        );
+        exRows.forEach((e) => (exNameById[e.id] = e.name));
+    }
+
     rows.forEach((r) => {
+        r.exerciseNames = (r.exercises || []).map((id) => exNameById[id] || `#${id}`);
+        r.exercise_name = r.exerciseNames.join("、"); // 合并展示串（日历/工作台 chip 用）
         r.teacherNames = (r.teachers || []).map((id) => nameById[id] || `#${id}`);
         r.studentNames = (r.students || []).map((id) => nameById[id] || `#${id}`);
         // DATE 列本地格式化（toISOString 会按 UTC 减 8 小时导致日期差一天）

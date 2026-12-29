@@ -1,6 +1,6 @@
 // v6-e-train/scripts/seed-simulator-exercise-2026-12.js - 预灌 2026 年 12 月的 4 份练习说明
 // 流程：登录拿 Cookie（创建人 = 登录态用户，刘国莲）→ 找「2026 年 / 12 月」目录 →
-//       建练习节点（node_type=EXERCISE，已存在则复用）→ PUT /simulator-dbs/:id 写内容
+//       建练习节点（node_type=FILE，已存在则复用）→ PUT /simulator-dbs/:id 写内容
 // 幂等：节点已存在不重建；内容每次覆盖写入（以本脚本数据为准）
 // data 结构对齐前端 exercise_editor.json；trainingGoals / captainRequirements 为 textarea 文本
 //（编号结构序列化规则与前端 numberedToText 一致：顶层「1、xxx」，子条缩进「（1）xxx」，自带编号原样保留）
@@ -241,7 +241,7 @@ const EXERCISES = [
       const createRes = await fetch(`${BASE}/simulator-categories`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Cookie: cookie },
-        body: JSON.stringify({ name: ex.name, parent_id: dec.id, node_type: 'EXERCISE' }),
+        body: JSON.stringify({ name: ex.name, parent_id: dec.id, node_type: 'FILE' }),
       });
       const createJson = await createRes.json();
       if (!createJson.success) throw new Error(`建节点 ${ex.name} 失败：` + createJson.message);

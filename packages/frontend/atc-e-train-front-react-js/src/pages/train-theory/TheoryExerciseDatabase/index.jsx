@@ -10,6 +10,7 @@ import TreeViewer from '../../../components/TreeViewer';
 import useTheoryCategoryStore from '../../../store/theoryCategoryStore';
 import QuestionList from './QuestionList';
 import usePermission from '../../../permissions/usePermission';
+import { canTreeCrud, TREE_KINDS } from '../../../permissions/treeCrudPolicy';
 
 export default function TheoryExerciseDatabase() {
   const {
@@ -17,11 +18,10 @@ export default function TheoryExerciseDatabase() {
     createChild, createSibling, rename, remove, move,
   } = useTheoryCategoryStore();
   // 目录按操作分开授权：新增=theory.question.create，改名/移动=update，删除=delete；无权限时只读浏览题库
-  const { hasPermission } = usePermission();
+  const { role, hasPermission } = usePermission();
   const canCreate = hasPermission('theory.question.create');
   const canUpdate = hasPermission('theory.question.update');
   const canDelete = hasPermission('theory.question.delete');
-  const canManage = canCreate || canUpdate || canDelete;
 
   // 挂载拉取目录树（执照题库/地方题库 → 部分 → 大类）
   useEffect(() => {
@@ -35,22 +35,41 @@ export default function TheoryExerciseDatabase() {
           data={nodes} // 目录树由 api（/theory-categories）拉取后传入
           selectedId={selectedNode?.id}
           onSelect={select}
-          contextMenu={canManage}
-          // 置灰规则：执照题库只读；地方题库根仅可新建子级；其余全部可用
+          // 所有人右键都展示菜单，无权限项由 permissions 置灰（后端写库前再强校验）
+          contextMenu
+          // 置灰规则（后端强校验兜底）：
+          //   结构：执照题库整棵只读；地方题库根仅可新建子级（根由系统固定）
+          //   角色：管理员/培训主管可 CRUD 次一级及以下目录（顶级目录仅管理员且根固定不可改）；
+          //        教员不可操作目录（仅可 CRUD 模拟机练习）；普通员工/学员全部置灰
           permissions={(node, action) => {
-            if (!canManage) return false;
-            // 先按动作校验权限：新建类=create，删除=delete，其余=update
-            if (action === 'createChild' || action === 'createSibling') {
-              if (!canCreate) return false;
-            } else if (action === 'delete') {
-              if (!canDelete) return false;
-            } else if (!canUpdate) {
-              return false;
-            }
             const d = node.data || {};
+            const isTopLevel = !d.parent_id;
+
+            // 结构性约束（与后端目录规则一致）
             if (d.tree_type === 'LICENSE') return false;
-            if (!d.parent_id) return action === 'createChild';
-            return true;
+            if (isTopLevel && action !== 'createChild') return false;
+
+            // TreeViewer 菜单动作 → 统一写操作（理论目录全部是 FOLDER）
+            let crudAction = 'update';
+            if (action === 'createChild' || action === 'createSibling') crudAction = 'create';
+            else if (action === 'delete') crudAction = 'delete';
+            else if (action === 'copy') crudAction = 'copy';
+
+            // 接口 RBAC 权限（与后端路由 requirePermission 对应）
+            const rbacOk =
+              crudAction === 'create' || crudAction === 'copy'
+                ? canCreate
+                : crudAction === 'delete'
+                  ? canDelete
+                  : canUpdate;
+            if (!rbacOk) return false;
+
+            // createChild 是在当前节点下新建子目录 → 新目录不是顶级；其余动作按当前节点层级
+            const targetTopLevel = action === 'createChild' ? false : isTopLevel;
+            return canTreeCrud(role, crudAction, {
+              kind: TREE_KINDS.FOLDER,
+              isTopLevel: targetTopLevel,
+            });
           }}
           // 执照题库节点菜单顶部显示只读提示
           menuHint={(node) =>

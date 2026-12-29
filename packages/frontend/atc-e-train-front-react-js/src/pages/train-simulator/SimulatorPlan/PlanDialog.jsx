@@ -2,7 +2,8 @@
 // 原生 <dialog> + 原生 HTML5 Drag & Drop（不用任何第三方库）
 // 四区（checkbox 与拖拽两种添加方式等效，均落到当日安排草稿）：
 //   左栏练习（搜索 + checkbox）| 中栏当日安排（虚线区，自动构成带培文本）|
-//   教员栏（2 列 checkbox）| 参训人员栏（4 列 checkbox，无头像圆圈）
+//   教员栏（2 列 checkbox）| 参训人员栏（4 列 checkbox，无头像圆圈；
+//     教员只选 1 人时该教员在参训栏禁选——自己不能给自己当教员）
 //   虚线区文本：MM月DD日 XX1 XX2 N名教员带培 YY1 YY2 YY3 N名参训人员
 //   前端不做人数/组合验证（后端负责），空缺部分显示淡灰占位
 // 数据与勾选/拖拽回调全部来自父组件（index.jsx），本组件不持有安排数据
@@ -19,8 +20,10 @@ export default function PlanDialog({
     open,
     date, // 'YYYY-MM-DD'
     isNew = false, // true = 新建培训任务（空白草稿）；false = 展示/编辑某条已保存任务
-    readOnly = false, // true = 历史日期只读：可查看，禁用勾选/拖拽/清空/保存
-    exercises, // [{ id, name, path }] 练习列表（练习库树 EXERCISE 节点，path = 层级路径「2026 年 / 12 月 / FX-xxx」，created_at 反序）
+    readOnly = false, // true = 只读：可查看，禁用勾选/拖拽/清空/保存
+    readOnlyTip = "历史日期仅可查看，不能修改", // 只读提示文案（历史日期 / 无修改权限）
+    blockedTraineeId = null, // 教员只选 1 人时该教员不能同时作为参训人员（checkbox 禁用 + 拖拽拦截）
+    exercises, // [{ id, name, path }] 练习列表（练习库树 FILE 节点，path = 层级路径「2026 年 / 12 月 / FX-xxx」，created_at 反序）
     instructors, // [{ id, name }] 教员列表（user.is_instructor）
     trainees, // [{ id, name }] 参训人员列表（非教员员工）
     draft, // 当天安排草稿 { exercises: [{id,name}], instructorIds: [], traineeIds: [] }
@@ -99,13 +102,13 @@ export default function PlanDialog({
             if (ex && !pickedExIds.has(exId)) onAddExercise && onAddExercise(ex);
             return;
         }
-        const insId = e.dataTransfer.getData(TYPE_INSTRUCTOR);
+        const insId = Number(e.dataTransfer.getData(TYPE_INSTRUCTOR));
         if (insId) {
             if (!pickedInIds.has(insId)) onAddInstructor && onAddInstructor(insId);
             return;
         }
-        const tid = e.dataTransfer.getData(TYPE_TRAINEE);
-        if (tid && !pickedTrIds.has(tid)) onAddTrainee && onAddTrainee(tid);
+        const tid = Number(e.dataTransfer.getData(TYPE_TRAINEE));
+        if (tid && tid !== blockedTraineeId && !pickedTrIds.has(tid)) onAddTrainee && onAddTrainee(tid);
     };
 
     // ---- 虚线区自动构成的带培文本 ----
@@ -154,7 +157,7 @@ export default function PlanDialog({
                         </h3>
                         <p className="text-xs text-gray-400 mt-0.5">
                             {readOnly
-                                ? "历史日期仅可查看，不能修改"
+                                ? readOnlyTip
                                 : isNew
                                   ? "勾选或拖拽练习、教员、参训人员，保存为当天新增的培训任务"
                                   : "当前任务的练习、教员与参训人员；修改后点「完成」保存"}
@@ -347,26 +350,37 @@ export default function PlanDialog({
                             <div className="grid grid-cols-3 gap-x-1 gap-y-0.5">
                                 {filteredTrainees.map((u) => {
                                     const picked = pickedTrIds.has(u.id);
+                                    const blocked = u.id === blockedTraineeId; // 教员只选 1 人时：该教员不能同时作为参训人员
                                     return (
                                         <label
                                             key={u.id}
-                                            draggable={!readOnly}
+                                            draggable={!readOnly && !blocked}
                                             onDragStart={(e) => {
-                                                if (readOnly) return;
+                                                if (readOnly || blocked) return;
                                                 e.dataTransfer.setData(TYPE_TRAINEE, u.id);
                                             }}
-                                            title={readOnly ? u.name : "勾选，或拖到中间的当日安排"}
+                                            title={
+                                                blocked
+                                                    ? "唯一教员不能同时作为参训人员"
+                                                    : readOnly
+                                                      ? u.name
+                                                      : "勾选，或拖到中间的当日安排"
+                                            }
                                             className={
                                                 rowCls(picked) +
-                                                (readOnly ? " cursor-default" : " cursor-grab active:cursor-grabbing")
+                                                (readOnly || blocked
+                                                    ? " cursor-default"
+                                                    : " cursor-grab active:cursor-grabbing")
                                             }
                                         >
                                             <input
                                                 type="checkbox"
                                                 checked={picked}
-                                                disabled={readOnly}
-                                                onChange={() => !readOnly && onToggleTrainee && onToggleTrainee(u.id)}
-                                                className={boxCls + (readOnly ? " cursor-default" : "")}
+                                                disabled={readOnly || blocked}
+                                                onChange={() =>
+                                                    !readOnly && !blocked && onToggleTrainee && onToggleTrainee(u.id)
+                                                }
+                                                className={boxCls + (readOnly || blocked ? " cursor-default" : "")}
                                             />
                                             <span className="truncate">{u.name}</span>
                                         </label>
@@ -382,10 +396,10 @@ export default function PlanDialog({
                 <div className="flex items-center justify-between px-5 py-3 border-t border-gray-100">
                     <p className="text-[11px] text-gray-300">
                         {readOnly
-                            ? "历史日期仅可查看，不能修改"
+                            ? readOnlyTip
                             : isNew
-                              ? "点「完成」在当天新增培训计划（不影响已有任务，每份练习一条计划）"
-                              : "点「完成」保存对该任务的修改（仅替换此任务，每份练习一条计划）"}
+                              ? "点「完成」在当天新增培训计划（不影响已有任务；一份计划可包含多份练习）"
+                              : "点「完成」保存对该任务的修改（整份计划重新保存，不影响当天其它任务）"}
                     </p>
                     <div className="flex items-center gap-2">
                         {!readOnly && (

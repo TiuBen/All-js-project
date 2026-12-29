@@ -25,7 +25,7 @@ export default function SimulatorExamStudent() {
 
     const record = selectedNode?.record || null; // 最新一条（选教员流程只看它）
     const records = selectedNode?.records || (record ? [record] : []); // 全部参训次数（倒序）
-    const isExercise = selectedNode?.node_type === "EXERCISE";
+    const isExercise = selectedNode?.node_type === "FILE";
     const activeRecord = records[Math.min(attemptIdx, records.length - 1)] || null; // 当前 Tab 的记录
 
     const handleSelect = (node) => {

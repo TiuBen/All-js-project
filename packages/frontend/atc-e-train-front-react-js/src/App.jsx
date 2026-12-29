@@ -24,6 +24,7 @@ import Profile from './pages/profile';
 import PermissionTabs from './pages/profile/PermissionTabs';
 import RolePermissionSetting from './pages/profile/RolePermissionSetting';
 import UserRoleSetting from './pages/profile/UserRoleSetting';
+import FileExplorerPreview from './pages/dev/FileExplorerPreview'; // 临时预览页（FileExplorer 评估用）
 
 export default function App() {
   const authChecked = useUserStore((s) => s.authChecked);
@@ -51,6 +52,8 @@ export default function App() {
   return (
     <BrowserRouter>
       <Routes>
+        {/* 临时预览：FileExplorer 组件评估（不套后台布局，确认后删除） */}
+        <Route path="/dev/file-explorer" element={<FileExplorerPreview />} />
         <Route element={<AdminLayout />}>
           <Route path="/" element={<Navigate to="/workbench" replace />} />
           <Route path="/workbench" element={<WorkbenchPage />} />

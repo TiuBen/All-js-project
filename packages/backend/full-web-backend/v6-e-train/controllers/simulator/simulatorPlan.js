@@ -5,7 +5,7 @@ const service = require("../../services/simulatorPlanService");
 
 // ---------- 新增（Create）----------
 // POST /api/simulator-plans { date, exercises: [id], teachers: [id], students: [id] }
-// 一天多份练习 → 每份练习一条计划，事务内按学员逐人生成 simulator-record
+// 一份计划包含多份练习（exercises 数组）；落库后按学员 × 练习逐条生成 simulator-record
 async function create(req, res) {
     try {
         const { date, exercises, teachers, students } = req.body || {};
@@ -24,9 +24,10 @@ async function create(req, res) {
 
 // ---------- 查询（Read）----------
 // GET /api/simulator-plans?start=YYYY-MM-DD&end=YYYY-MM-DD（不传则全量）
+// 数据范围由 req.user.permissions 决定：view_all 全量，view_own 仅本人相关
 async function list(req, res) {
     try {
-        res.json({ success: true, data: await service.listPlans(req.query) });
+        res.json({ success: true, data: await service.listPlans(req.query, req.user) });
     } catch (err) {
         res.status(400).json({ success: false, message: err.message });
     }

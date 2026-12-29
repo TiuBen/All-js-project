@@ -57,7 +57,7 @@ async function treeview(userId) {
             name: r.name,
             node_type: r.node_type,
             children: [],
-            ...(r.node_type === "EXERCISE"
+            ...(r.node_type === "FILE"
                 ? {
                       record: recByEx[r.id] || null, // 最新一条带培记录
                       records: recByEx[r.id]?.records || [], // 全部带培记录（倒序）

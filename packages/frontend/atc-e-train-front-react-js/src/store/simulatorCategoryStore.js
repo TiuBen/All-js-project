@@ -1,20 +1,25 @@
 // src/store/simulatorCategoryStore.js - 模拟机练习库树（来自 PG simulator-exercise 表）
-// 树结构：顶层年份目录（FOLDER）→ 12 个月（FOLDER）→ 练习（EXERCISE 叶子，内容存节点 data 字段）
+// 树结构：顶层年份目录（FOLDER → folder）→ 12 个月（folder）→ 练习（FILE → file，内容存节点 data 字段）
 // CRUD 走 simulatorCategoryApi，操作成功后重新拉树（树数据以后端为唯一事实源，不在前端维护副本）
 import { create } from 'zustand';
 import { simulatorCategoryApi } from '../api';
 
-// 后端嵌套树 → TreeViewer 节点（不传 icon，用 TreeViewer 的层级图标：
-// 一级 FolderTree / 二级 Folder|FolderOpen / 三级及更深 FileText）
+// 后端嵌套树 → FileExplorer 节点：
+//   { id, name, type: 'folder'|'file', children?, meta?, fileType?, data }
+// node_type=FOLDER → folder 目录；node_type=FILE → file 练习文件；data 保留后端原始节点（含 node_type / parent_id / data）
 function buildNodes(nodes) {
-  return nodes.map((c) => ({
-    id: c.id,
-    label: c.name,
-    ...(c.children && c.children.length
-      ? { meta: String(c.children.length), children: buildNodes(c.children) }
-      : {}),
-    data: c, // 原始节点数据（含 node_type / parent_id / data）随 onSelect 抛回，右键菜单判定用
-  }));
+  return nodes.map((c) => {
+    const isFile = c.node_type === 'FILE';
+    const children = c.children && c.children.length ? buildNodes(c.children) : undefined;
+    return {
+      id: c.id,
+      name: c.name,
+      type: isFile ? 'file' : 'folder',
+      ...(isFile ? { fileType: 'simulator-exercise' } : {}),
+      ...(children ? { children, meta: String(children.length) } : {}),
+      data: c,
+    };
+  });
 }
 
 // 在后端原始树里按 id 找节点与其父节点（右键菜单判定「父是否为年份顶层」用）
@@ -32,20 +37,20 @@ export { findWithParent };
 const useSimulatorCategoryStore = create((set, get) => ({
   // ---------- state ----------
   tree: [], // 后端原始嵌套树
-  nodes: [], // TreeViewer 节点
-  selectedNode: null, // 当前选中的目录节点（整对象，右侧面板显示用）
+  nodes: [], // FileExplorer 节点
+  selectedNode: null, // 当前选中的节点（FileExplorer 节点整对象，右侧面板显示用）
 
   // ---------- actions ----------
   select: (selectedNode) => set({ selectedNode }),
 
-  // 拉取目录树并转换成 TreeViewer 节点（所有写操作完成后都调它刷新）
+  // 拉取目录树并转换成 FileExplorer 节点（所有写操作完成后都调它刷新）
   async loadCategories() {
     const tree = await simulatorCategoryApi.list();
     set({ tree, nodes: buildNodes(tree) });
   },
 
   // 新建子级：挂到 targetId 名下末尾
-  // nodeType 由调用方按挂载位置决定：月份目录下新建练习传 'EXERCISE'，其余默认 FOLDER
+  // nodeType 由调用方按挂载位置决定：月份目录下新建练习传 'FILE'，年份目录下新建月份传 'FOLDER'
   async createChild(targetId, name, nodeType) {
     const created = await simulatorCategoryApi.create({ name, parent_id: targetId, node_type: nodeType });
     await get().loadCategories();

@@ -1,0 +1,408 @@
+// ============================================================
+// test.prisma —— e-train 全量合并 Schema
+// 由 e-train-schema.prisma（User / EventLog / RolePermission / 枚举）
+// + Theory.prisma（Theory 三表 + NodeType / PlanStatus / RecordStatus）
+// + Simulator.prisma（Simulator 三表）合并、修正而成。
+//
+// 结构约定：
+// - TheoryExercise / SimulatorExercise 均为"目录 + 内容合并树"：
+//   NodeType = FOLDER 为目录（data 必须为 null），FILE 为题目 / 练习（data 存完整 JSON）。
+// - TheoryPlan.dbs 保存试卷配置 JSON：[{ "exerciseId": 1, "sortOrder": 1, "score": 5 }]
+//   （字段名沿用旧约定的 dbId，实际指向 TheoryExercise 的 FILE 节点，service 层校验）
+// - TheoryRecord.dbSnapshot 保存考试开始时的完整题目快照；题库后续修改不影响历史考试。
+//   快照可能包含标准答案与解析，答题接口绝不能原样返回给学员。
+// - teachers / students / exercises / available_teachers 为 INTEGER[]，
+//   无数据库外键约束，必须在 Express service 层校验。
+// - FOLDER / FILE 层级合法性、canChange 等也必须由后端校验。
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// ENUM
+// ============================================================
+
+/// 理论题型（仅 FILE 节点有意义）
+enum QuestionType {
+  SINGLE_CHOICE
+  MULTIPLE_CHOICE
+  FILL_BLANK
+  SHORT_ANSWER
+  TRUE_FALSE
+}
+
+/// 模拟机练习类型（lianxi 练习 / fuxun 复训 / zizipaicha 自自查排）
+enum SimulatorType {
+  lianxi
+  fuxun
+  zizipaicha
+}
+
+/// 练习库 / 题库共用的目录节点类型
+enum NodeType {
+  FOLDER
+  FILE
+}
+
+/// 培训计划 / 理论考试计划状态
+enum PlanStatus {
+  DRAFT
+  ACTIVE
+  CLOSED
+}
+
+/// 模拟机实际培训记录 / 理论实际考试记录共用状态
+enum RecordStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+// ============================================================
+// 1. User：教员、学员及系统用户共用一张表
+// ============================================================
+
+model User {
+  id      Int     @id @default(autoincrement())
+  name    String
+  gender  String?
+  phone   String? @unique
+  email   String? @unique
+  profile Json?
+
+  // 是否具备教员资格；不是互斥角色
+  isInstructor Boolean @default(false) @map("is_instructor")
+
+  // ADMIN / TRAINING_MANAGER / TEACHER / EMPLOYEE / TRAINEE
+  role String @default("EMPLOYEE")
+
+  // 登录认证
+  username     String? @unique
+  employeeNo   String? @unique @map("employee_no")
+  passwordHash String? @map("password_hash")
+  isActive     Boolean @default(true) @map("is_active")
+
+  // ---- Theory：题库创建人、计划创建人、实际考试学员/教员 ----
+  theoryExercisesCreated    TheoryExercise[] @relation("TheoryExerciseCreator")
+  theoryPlansCreated        TheoryPlan[]     @relation("TheoryPlanCreator")
+  theoryRecordsAsTrainee    TheoryRecord[]   @relation("TheoryRecordTrainee")
+  theoryRecordsAsInstructor TheoryRecord[]   @relation("TheoryRecordInstructor")
+
+  // ---- Simulator：练习库创建人、计划创建人、实际培训学员/教员 ----
+  simulatorExercisesCreated    SimulatorExercise[] @relation("SimulatorExerciseCreator")
+  simulatorPlansCreated        SimulatorPlan[]     @relation("SimulatorPlanCreator")
+  simulatorRecordsAsTrainee    SimulatorRecord[]   @relation("SimulatorRecordTrainee")
+  simulatorRecordsAsInstructor SimulatorRecord[]   @relation("SimulatorRecordInstructor")
+
+  // ---- 系统日志 ----
+  eventLogs EventLog[] @relation("EventLogActor")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("user")
+}
+
+// ============================================================
+// 2. TheoryExercise：理论题库目录 + 题目合并
+//
+// parentId = null              -> 顶级目录（FOLDER）
+// parentId = 顶级目录 id       -> 二级目录（FOLDER）
+// parentId = 二级目录 id       -> 理论题目（FILE）
+// LICENSE / LOCAL 作为顶级目录名称。
+// canChange 表示节点内容是否允许被修改；仍须结合后端 RBAC 权限判断。
+// ============================================================
+
+model TheoryExercise {
+  id   Int    @id @default(autoincrement())
+  name String
+
+  nodeType NodeType @default(FOLDER) @map("node_type")
+
+  parentId Int?             @map("parent_id")
+  parent   TheoryExercise?  @relation("TheoryExerciseTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children TheoryExercise[] @relation("TheoryExerciseTree")
+
+  // FOLDER 必须为 null；FILE 保存完整题目 JSON
+  // 建议 JSON 结构包含 content、type、options、answer、explain 等字段
+  data Json?
+
+  sortOrder Int @default(0) @map("sort_order")
+
+  // 原题库试题编号，便于导入去重和检索
+  examNo String? @map("exam_no")
+
+  // 节点是否允许修改；不等同于用户权限
+  canChange Boolean @default(true) @map("can_change")
+
+  // 题型，仅 FILE 节点有意义（FOLDER 为 null）
+  questionType QuestionType? @map("question_type")
+
+  createrId Int      @map("creater_id")
+  createdBy User     @relation("TheoryExerciseCreator", fields: [createrId], references: [id], onDelete: Restrict)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([parentId, sortOrder])
+  @@index([nodeType])
+  @@index([examNo])
+  @@map("theory-exercise")
+}
+
+// ============================================================
+// 3. TheoryPlan：试卷配置 + 考试安排
+//
+// 一条 TheoryPlan 同时代表：
+// - 一套理论考试题目配置（dbs）
+// - 一次考试安排（日期、教员、学员）
+//
+// dbs 示例：
+// [
+//   { "exerciseId": 101, "sortOrder": 1, "score": 5 },
+//   { "exerciseId": 102, "sortOrder": 2, "score": 10 }
+// ]
+//
+// teachers / students 是用户 ID 数组，须在 service 层校验。
+// 需要再次使用同一套试卷时，复制 TheoryPlan 创建新计划。
+// ============================================================
+
+model TheoryPlan {
+  id          Int     @id @default(autoincrement())
+  name        String
+  description String?
+
+  startDate DateTime? @map("start_date") @db.Date
+  endDate   DateTime? @map("end_date") @db.Date
+
+  status PlanStatus @default(DRAFT)
+
+  // 题目配置 JSON 数组，每项包含 exerciseId / sortOrder / score 等
+  dbs Json
+
+  // 可选教员 ID 数组、参加考试的学员 ID 数组
+  teachers Int[]
+  students Int[]
+
+  createrId Int  @map("creater_id")
+  creater   User @relation("TheoryPlanCreator", fields: [createrId], references: [id], onDelete: Restrict)
+
+  records TheoryRecord[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([createrId])
+  @@index([status, startDate])
+  @@map("theory-plan")
+}
+
+// ============================================================
+// 4. TheoryRecord：一名学员的一次实际理论考试
+//
+// 创建计划时按学员逐人生成记录：
+// - availableTeachers：计划教员池快照
+// - instructorId：实际评分教员，开始/分配考试时回填
+// - dbSnapshot：本次考试完整题目快照（题干、选项、答案、解析、分值等）
+// - result：学员作答及逐题得分 JSON
+//
+// dbSnapshot 和 result 分开，避免每次保存答案都重写题目快照。
+// 理论考试没有单个练习关联（无 exerciseId），题目配置全在 plan.dbs。
+// ============================================================
+
+model TheoryRecord {
+  id Int @id @default(autoincrement())
+
+  planId Int        @map("plan_id")
+  plan   TheoryPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
+
+  traineeId Int  @map("trainee_id")
+  trainee   User @relation("TheoryRecordTrainee", fields: [traineeId], references: [id], onDelete: Restrict)
+
+  // 可选阅卷老师池快照
+  availableTeachers Int[] @map("available_teachers")
+  // 实际评分教员
+  instructorId      Int?  @map("instructor_id")
+  instructor        User? @relation("TheoryRecordInstructor", fields: [instructorId], references: [id], onDelete: Restrict)
+
+  status RecordStatus @default(PENDING)
+
+  // 考试开始时生成的完整题目快照；后续不再依赖 TheoryExercise 当前内容
+  dbSnapshot Json @map("db_snapshot")
+
+  // 学员作答、逐题得分等，例如：
+  // [{ "exerciseId": 101, "answer": "A", "score": 5, "maxScore": 5 }]
+  result Json?
+
+  startedAt   DateTime? @map("started_at")
+  completedAt DateTime? @map("completed_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([planId])
+  @@index([traineeId, createdAt])
+  @@index([instructorId, createdAt])
+  @@index([status])
+  @@map("theory-record")
+}
+
+// ============================================================
+// 5. SimulatorExercise：模拟机练习库（目录 + 练习内容合并）
+//
+// parentId = null       -> 一级目录（FOLDER，data 为空）
+// parentId = 目录 id    -> 二级练习（FILE，data 保存完整 JSON）
+// simulatorType 仅 FILE 节点有意义（lianxi / fuxun / zizipaicha）
+// ============================================================
+
+model SimulatorExercise {
+  id   Int    @id @default(autoincrement())
+  name String
+
+  nodeType NodeType @default(FOLDER) @map("node_type")
+
+  parentId Int?                 @map("parent_id")
+  parent   SimulatorExercise?   @relation("SimulatorExerciseTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children SimulatorExercise[]  @relation("SimulatorExerciseTree")
+
+  // FOLDER 为空，FILE 保存完整练习 JSON
+  data Json?
+
+  sortOrder Int @default(0) @map("sort_order")
+
+  // 练习类型（计划排课时筛选用）
+  simulatorType SimulatorType?
+
+  // 引用该练习的实际培训记录（SimulatorRecord.exercise 的反向关系）
+  records SimulatorRecord[]
+
+  createrId Int      @map("creater_id")
+  creater   User     @relation("SimulatorExerciseCreator", fields: [createrId], references: [id], onDelete: Restrict)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([parentId, sortOrder])
+  @@index([nodeType])
+  @@map("simulator-exercise")
+}
+
+// ============================================================
+// 6. SimulatorPlan：模拟机培训计划
+// ============================================================
+
+model SimulatorPlan {
+  id          Int     @id @default(autoincrement())
+  name        String
+  description String?
+
+  startDate DateTime? @map("start_date") @db.Date
+  endDate   DateTime? @map("end_date") @db.Date
+
+  status PlanStatus @default(DRAFT)
+
+  // 计划练习 ID 数组；每项必须指向 FILE 类型节点
+  exercises Int[]
+
+  // 计划教员、学员 ID 数组
+  teachers Int[]
+  students Int[]
+
+  createrId Int  @map("creater_id")
+  creater   User @relation("SimulatorPlanCreator", fields: [createrId], references: [id], onDelete: Restrict)
+
+  records SimulatorRecord[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([createrId])
+  @@index([status, startDate])
+  @@map("simulator-plan")
+}
+
+// ============================================================
+// 7. SimulatorRecord：一名学员在一份计划中的一次实际培训
+// ============================================================
+
+model SimulatorRecord {
+  id Int @id @default(autoincrement())
+
+  planId Int           @map("plan_id")
+  plan   SimulatorPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
+
+  traineeId Int  @map("trainee_id")
+  trainee   User @relation("SimulatorRecordTrainee", fields: [traineeId], references: [id], onDelete: Restrict)
+
+  // 可选阅卷老师池快照
+  availableTeachers Int[] @map("available_teachers")
+  // 实际教员
+  instructorId      Int?  @map("instructor_id")
+  instructor        User? @relation("SimulatorRecordInstructor", fields: [instructorId], references: [id], onDelete: Restrict)
+
+  exerciseId Int               @map("exercise_id")
+  exercise   SimulatorExercise @relation(fields: [exerciseId], references: [id], onDelete: Restrict)
+
+  status           RecordStatus @default(PENDING)
+  exerciseSnapshot Json         @map("exercise_snapshot")
+
+  result               Json?
+  traineeEvaluation    Json? @map("trainee_evaluation")
+  instructorEvaluation Json? @map("instructor_evaluation")
+
+  startedAt   DateTime? @map("started_at")
+  completedAt DateTime? @map("completed_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([planId])
+  @@index([traineeId])
+  @@index([instructorId])
+  @@index([status])
+  @@map("simulator-record")
+}
+
+// ============================================================
+// 8. EventLog：系统事件日志（操作人删除时置空 user_id）
+// ============================================================
+
+model EventLog {
+  id Int @id @default(autoincrement())
+
+  userId Int?  @map("user_id")
+  user   User? @relation("EventLogActor", fields: [userId], references: [id], onDelete: SetNull)
+
+  // 操作人姓名快照
+  userName String @map("user_name")
+
+  action  String
+  content String
+
+  ip     String?
+  detail Json?
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
+  @@index([action, createdAt])
+  @@map("event-log")
+}
+
+// ============================================================
+// 9. RolePermission：角色 -> 权限标识数组
+// ============================================================
+
+model RolePermission {
+  id          Int      @id @default(autoincrement())
+  role        String   @unique
+  permissions Json     @default("[]")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("role-permission")
+}

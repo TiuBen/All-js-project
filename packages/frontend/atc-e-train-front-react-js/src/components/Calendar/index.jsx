@@ -238,7 +238,8 @@ function DefaultContentCells() {
     <div
       className={
         'calendar__content-cells grid ' +
-        (view === 'day' ? 'grid-cols-1 ' : 'grid-cols-7 ') +
+        // 仅 full 模式的日视图是单列；mini 永远按 7 列月历排
+        (mode === 'full' && view === 'day' ? 'grid-cols-1 ' : 'grid-cols-7 ') +
         (mode === 'full' ? 'flex-1 min-h-0 auto-rows-fr overflow-hidden border-t ' : '') +
         (mode === 'full' && view === 'month' ? 'grid-rows-6 ' : '') +
         (mode === 'full' && showGrid ? 'border-gray-200' : 'border-transparent')
@@ -551,6 +552,10 @@ export default function Calendar({
 
   // 兼容旧受控 props：传了 prop 用 prop，否则读 store
   const view = viewProp !== undefined ? viewProp : storeView;
+  // mode 只有 mini / full 两种；view(day/week/month) 是 full 专有的展示形态。
+  // mini 永远按月历（7 列）展示，不受 store.view 影响 —— 例如 full 切到「天」时，
+  // 同页共享 store 的 mini 日历不能被带成单列/单日。
+  const effectiveView = mode === 'full' ? view : 'month';
   const cur = (month !== undefined ? month : storeViewMonth).startOf('month');
   const selected = selectedProp !== undefined ? selectedProp : storeSelected;
   const anchor = selected || dayjs(); // 周/日视图锚点（无选中时退回今天）
@@ -588,13 +593,13 @@ export default function Calendar({
   // 视图对应的日期格子集合
   // month：6 行 × 7 列（含前后月补位，mini/full 共用同一算法）；week：锚点所在周的 7 天；day：仅锚点当天
   const cells = useMemo(() => {
-    if (mode === 'full' && view === 'week') {
+    if (effectiveView === 'week') {
       const start = anchor.subtract(mondayIndex(anchor), 'day');
       return Array.from({ length: 7 }, (_, i) => start.add(i, 'day'));
     }
-    if (mode === 'full' && view === 'day') return [anchor];
+    if (effectiveView === 'day') return [anchor];
     return monthCells(cur, mode === 'full');
-  }, [mode, view, anchor, cur]);
+  }, [mode, effectiveView, anchor, cur]);
 
   // 事件按 'YYYY-MM-DD' 分组
   const eventMap = useMemo(() => {
@@ -612,11 +617,11 @@ export default function Calendar({
 
   // 前后翻页：月视图 ±1 个月（配合上下箭头），周视图 ±7 天，日视图 ±1 天（配合左右箭头）
   const step = (dir) => {
-    if (view === 'month') {
+    if (effectiveView === 'month') {
       setCur(cur.add(dir, 'month'));
       return;
     }
-    const d = anchor.add(dir * (view === 'week' ? 7 : 1), 'day');
+    const d = anchor.add(dir * (effectiveView === 'week' ? 7 : 1), 'day');
     setCur(d.startOf('month'));
     selectDate(d);
   };
@@ -629,13 +634,13 @@ export default function Calendar({
 
   // full 模式标题：月=「YYYY 年 M 月」；周=「M月D日 - M月D日」；日=「YYYY 年 M 月 D 日」
   const title = useMemo(() => {
-    if (view === 'month') return `${cur.year()} 年 ${cur.month() + 1} 月`;
-    if (view === 'week') {
+    if (effectiveView === 'month') return `${cur.year()} 年 ${cur.month() + 1} 月`;
+    if (effectiveView === 'week') {
       const start = anchor.subtract(mondayIndex(anchor), 'day');
       return `${fmtDate(start)} - ${fmtDate(start.add(6, 'day'))}`;
     }
     return fmtDate(anchor);
-  }, [view, cur, anchor]);
+  }, [effectiveView, cur, anchor]);
 
   // 打开选择器时，浏览年月同步到当前锚点所在月份
   const openPicker = () => {
@@ -654,13 +659,13 @@ export default function Calendar({
   const pickMonth = (i) => {
     const d = pickerMonth.month(i);
     setCur(d.startOf('month'));
-    if (view !== 'month') selectDate(d);
+    if (effectiveView !== 'month') selectDate(d);
     setPickerOpen(false);
   };
 
   // 格子里的日期文案：full 月视图非当月显示「M月D日」，当月只显示「D」
   const dateLabel = (d) => {
-    if (mode === 'full' && view === 'month' && !inMonth(d)) return `${d.month() + 1}月${d.date()}日`;
+    if (mode === 'full' && effectiveView === 'month' && !inMonth(d)) return `${d.month() + 1}月${d.date()}日`;
     return d.date();
   };
 
@@ -671,7 +676,8 @@ export default function Calendar({
   const ctx = {
     store,
     mode,
-    view,
+    // mini 恒为 month，full 才是 store/受控传入的 day/week/month
+    view: effectiveView,
     cur,
     selected,
     anchor,
